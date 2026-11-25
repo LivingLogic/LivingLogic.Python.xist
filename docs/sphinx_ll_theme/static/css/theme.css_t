@@ -1531,6 +1531,11 @@ aside .breadcrumbs
 		display: none;
 	}
 
+	nav.ll-main.shift
+	{
+		display: block;
+	}
+
 	.wy-nav-content-wrap.shift
 	{
 		width: 15%;
