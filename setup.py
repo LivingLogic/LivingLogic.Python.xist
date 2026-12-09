@@ -252,6 +252,7 @@ args = dict(
 	version="5.94",
 	description="Extensible HTML/XML generator, cross-platform templating language, ORM, Oracle utilities and various other tools",
 	long_description=description,
+	long_description_content_type="text/x-rst",
 	author="Walter Doerwald",
 	author_email="walter@livinglogic.de",
 	url="http://python.livinglogic.de/",
