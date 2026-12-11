@@ -2557,6 +2557,10 @@ def test_function_int(T):
 	assert "0" == T("<?print int(data)?>").renders(data=False)
 	assert "42" == T("<?print int(data)?>").renders(data=42)
 	assert "4" == T("<?print int(data)?>").renders(data=4.2)
+	assert "-4" == T("<?print int(data)?>").renders(data=-4.2)
+	assert "3000000000" == T("<?print int(data)?>").renders(data=3000000000.0)
+	assert "-3000000000" == T("<?print int(data)?>").renders(data=-3000000000.5)
+	assert "100000000000000000000" == T("<?print int(data)?>").renders(data=1e20)
 	assert "42" == T("<?print int(data)?>").renders(data="42")
 	assert "66" == T("<?print int(data, 16)?>").renders(data="42")
 
