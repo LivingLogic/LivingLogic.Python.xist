@@ -239,6 +239,7 @@ class Context:
 			self.add_builtins()
 		self.vars = collections.ChainMap({}, self.globals, self.builtins)
 		self.indents = [] # Stack of additional indentations for the ``<?render?>`` tag
+		self.indentskip = 0 # Number of entries at the start of ``indents`` that the next :class:`IndentAST` must not output (see :meth:`RenderAST._renderobject`)
 		self.escapes = [] # Stack of functions for escaping the output
 		self.asts = [] # Call stack (of :class:`AST` objects)
 		self.template = None # The template that is currently executing
@@ -512,6 +513,7 @@ class Context:
 			self.stream = oldstream
 
 	def write(self, string):
+		self.indentskip = 0
 		self.stream.write(string)
 
 
@@ -1733,7 +1735,10 @@ class IndentAST(TextAST):
 		yield f"indent {self.text!r}"
 
 	def eval(self, context):
-		for indent in context.indents:
+		indents = context.indents
+		if context.indentskip:
+			indents = indents[context.indentskip:]
+		for indent in indents:
 			context.write(indent)
 		context.write(self.text)
 
@@ -4759,8 +4764,26 @@ class RenderAST(CallAST):
 		return (obj, args, kwargs)
 
 	def _renderobject(self, context, obj, args, kwargs):
+		"""
+		Render ``obj`` with the indentation of this tag.
+
+		The indentations of all ``<?render?>`` tags that are currently executing
+		are on the stack ``context.indents``, and every :class:`IndentAST` in
+		the rendered template outputs all of them, so each line of the output
+		is indented.
+
+		This must not happen for a tag that has no indentation of its own,
+		i.e. one that isn't the first thing in its line: The output of the
+		rendered template continues the current line, so the indentations on
+		the stack have been output already. ``context.indentskip`` tells
+		:class:`IndentAST` how many of them to skip. As this only applies to
+		the first line, any output resets it (see :meth:`Context.write`).
+		"""
 		if self.indent is not None:
 			context.indents.append(self.indent.text)
+		else:
+			oldindentskip = context.indentskip
+			context.indentskip = len(context.indents)
 		needscontext = getattr(obj, "ul4_context", False)
 		if needscontext:
 			obj(context, *args, **kwargs)
@@ -4768,6 +4791,9 @@ class RenderAST(CallAST):
 			obj(*args, **kwargs)
 		if self.indent is not None:
 			context.indents.pop()
+		elif context.indentskip:
+			# Nothing has been output, so we're where we were before
+			context.indentskip = oldindentskip
 
 	def _renderxobject(self, context, obj, args, kwargs):
 		with context.replacestream(XMLEscapeStream(context.stream)):

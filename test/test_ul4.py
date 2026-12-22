@@ -7087,6 +7087,57 @@ def test_smart_whitespace_empty_block(T):
 
 
 @pytest.mark.ul4
+def test_render_indent(T):
+	inner = ul4c.Template("c\nd\n", name="inner")
+
+	# Each line that the rendered template outputs gets the indentation of the ``<?render?>`` tag
+	assert "x\n\tc\n\td\ny\n" == T("x\n\t<?render inner()?>\ny\n", whitespace="smart").renders(inner=inner)
+
+	# The indentations of nested ``<?render?>`` tags add up
+	outer = ul4c.Template("a\n  <?render inner()?>\nb\n", name="outer", whitespace="smart")
+	assert "x\n\ta\n\t  c\n\t  d\n\tb\ny\n" == T("x\n\t<?render outer(inner=inner)?>\ny\n", whitespace="smart").renders(outer=outer, inner=inner)
+
+
+@pytest.mark.ul4
+def test_render_indent_attribute(T):
+	# The indentation is used too, when the template is an attribute of an object
+	o = ObjectWithSuper(ul4c.Template("<?ul4 foo(self)?>c\nd\n"))
+	assert "x\n\tc\n\td\ny\n" == T("x\n\t<?render o.t_foo()?>\ny\n", whitespace="smart").renders(o=o)
+
+
+@pytest.mark.ul4
+def test_render_indent_midline(T):
+	inner = ul4c.Template("c\nd", name="inner")
+	empty = ul4c.Template("", name="empty")
+
+	# A ``<?render?>`` tag that isn't the first thing in its line has no indentation
+	assert "x\n\t-c\nd\ny\n" == T("x\n\t-<?render inner()?>\ny\n", whitespace="smart").renders(inner=inner)
+
+	# When the template containing such a tag is rendered with an indentation
+	# itself, the output of the tag continues the current line, so this
+	# indentation is only output for the following lines
+	outer = ul4c.Template("a:<?render inner()?>\nb\n", name="outer")
+	assert "x\n\ta:c\n\td\n\tb\ny\n" == T("x\n\t<?render outer(inner=inner)?>\ny\n", whitespace="smart").renders(outer=outer, inner=inner)
+
+	# The indentation of a ``<?render?>`` tag in the rendered template is still output
+	middle = ul4c.Template("  <?render inner()?>\ne", name="middle")
+	outer = ul4c.Template("a:<?render middle(inner=inner)?>\nb\n", name="outer")
+	assert "x\n\ta:  c\n\t  d\n\te\n\tb\ny\n" == T("x\n\t<?render outer(middle=middle, inner=inner)?>\ny\n", whitespace="smart").renders(outer=outer, middle=middle, inner=inner)
+
+	# A template without output changes nothing: neither for the rest of the line
+	outer = ul4c.Template("a:<?render empty()?><?render inner()?>\nb\n", name="outer")
+	assert "x\n\ta:c\n\td\n\tb\ny\n" == T("x\n\t<?render outer(empty=empty, inner=inner)?>\ny\n", whitespace="smart").renders(outer=outer, empty=empty, inner=inner)
+
+	# nor for the next line
+	outer = ul4c.Template("a:<?render empty()?>\nb\n", name="outer")
+	assert "x\n\ta:\n\tb\ny\n" == T("x\n\t<?render outer(empty=empty)?>\ny\n", whitespace="smart").renders(outer=outer, empty=empty)
+
+	# This also works for a nested template (which doesn't start with an indentation)
+	outer = ul4c.Template("<?def inner?>c\nd<?end def?>a:<?render inner()?>\nb\n", name="outer")
+	assert "x\n\ta:c\n\td\n\tb\ny\n" == T("x\n\t<?render outer()?>\ny\n", whitespace="smart").renders(outer=outer)
+
+
+@pytest.mark.ul4
 def test_function_signature(T):
 	assert 42 == T("<?return x?>", signature="x")(x=42)
 
