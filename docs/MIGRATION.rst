@@ -8,6 +8,18 @@ incompatible changes are listed here. For a list of all changes see
 :ref:`NEWS`.
 
 
+Migrating to version 5.95.2
+===========================
+
+Changes to :mod:`ll.vsql`
+---------------------------
+
+*	A vSQL expression that accesses an attribute of an unknown variable (e.g.
+	``r.name`` with an unknown ``r``) now raises
+	:class:`ll.vsql.VSQLUnknownFieldError` instead of
+	:class:`ll.vsql.VSQLUnknownNameError`.
+
+
 Migrating to version 5.93
 =========================
 
