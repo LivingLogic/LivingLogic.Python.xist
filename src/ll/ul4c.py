@@ -241,6 +241,7 @@ class Context:
 		self.indents = [] # Stack of additional indentations for the ``<?render?>`` tag
 		self.escapes = [] # Stack of functions for escaping the output
 		self.asts = [] # Call stack (of :class:`AST` objects)
+		self.template = None # The template that is currently executing
 		self.stream = stream if stream is not None else NullStream()
 
 	@property
@@ -334,6 +335,7 @@ class Context:
 			b["setattr"] = _setattr
 			b["hasattr"] = _hasattr
 			b["dir"] = _dir
+			b["super"] = _super
 			b["bool"] = BoolType
 			b["int"] = IntType
 			b["float"] = FloatType
@@ -490,6 +492,15 @@ class Context:
 			yield
 		finally:
 			del self.vars.maps[0]
+
+	@contextlib.contextmanager
+	def replacetemplate(self, template):
+		oldtemplate = self.template
+		try:
+			self.template = template
+			yield
+		finally:
+			self.template = oldtemplate
 
 	@contextlib.contextmanager
 	def replacestream(self, stream):
@@ -5477,10 +5488,11 @@ class Template(BlockAST):
 		# Helper method used by :meth:`render` and :meth:`TemplateClosure.render`
 		# where arguments have already been bound
 		try:
-			# Bypass ``self.eval()`` which simply stores the object as a local variable
-			# Also bypass ``super().eval()`` as this would add additional stackframe in exception messages
-			for node in self.content:
-				node.eval(context)
+			with context.replacetemplate(self):
+				# Bypass ``self.eval()`` which simply stores the object as a local variable
+				# Also bypass ``super().eval()`` as this would add additional stackframe in exception messages
+				for node in self.content:
+					node.eval(context)
 		except ReturnException:
 			pass
 
@@ -5550,7 +5562,7 @@ class Template(BlockAST):
 		# Helper method used by :meth:`__call__` and :meth:`TemplateClosure.__call__`
 		# where arguments have already been bound
 		try:
-			with context.replacestream(NullStream()): # Ignore all output
+			with context.replacetemplate(self), context.replacestream(NullStream()): # Ignore all output
 				super().eval(context) # Bypass ``self.eval()`` which simply stores the object as a local variable
 		except ReturnException as exc:
 			return exc.value
@@ -6586,6 +6598,20 @@ def _hasattr(obj, attrname):
 
 def _dir(obj, /):
 	return _type(obj).dir(obj)
+
+
+@withcontext
+def _super(context, obj, /):
+	# See the chapter "Overridden templates" in ``docs/UL4_InterfacingWithPython.rst``
+	ul4_super = getattr(obj, "ul4_super", None)
+	if not callable(ul4_super):
+		from ll import misc
+		raise TypeError(f"super({misc.format_class(obj)}) not supported")
+	template = context.template
+	if template is not None:
+		while template.parenttemplate is not None:
+			template = template.parenttemplate
+	return ul4_super(template)
 
 
 class TemplateClosure(BlockAST):

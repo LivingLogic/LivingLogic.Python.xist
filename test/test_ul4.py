@@ -92,6 +92,43 @@ class ObjectWithTemplate:
 		raise AttributeError(name)
 
 
+@ul4on.register("de.livinglogic.ul4.test.objectwithsuper")
+class ObjectWithSuper:
+	"""
+	An object that searches for its templates in a list of templates.
+
+	The first template with the requested name wins. The view for ``super``
+	only searches behind the template that called ``super``.
+
+	To be able to pass such an object to the other UL4 implementations, it
+	can be dumped to UL4ON (the dump consists of the list of templates). The
+	counterparts that implement the same logic are the class
+	``com.livinglogic.ul4.Tester.ObjectWithSuper`` for Java and the class
+	``ObjectWithSuper`` in :attr:`TemplateJavascript.prelude` for Javascript.
+	"""
+
+	def __init__(self, *templates, self_=None, start=0):
+		self.self = self_ if self_ is not None else self
+		self.templates = templates
+		self.start = start
+
+	def ul4ondump(self, encoder):
+		encoder.dump(list(self.templates))
+
+	def ul4onload(self, decoder):
+		self.templates = tuple(decoder.load())
+
+	def ul4_getattr(self, name):
+		if name.startswith("t_"):
+			for template in self.templates[self.start:]:
+				if template.name == name[2:]:
+					return ul4c.BoundTemplate(self.self, template)
+		raise AttributeError(name)
+
+	def ul4_super(self, template):
+		return ObjectWithSuper(*self.templates, self_=self.self, start=self.templates.index(template) + 1)
+
+
 class TemplatePython:
 	def __init__(self, source, name=None, whitespace="keep", signature=None):
 		self.source = source
@@ -367,6 +404,77 @@ class TemplatePHP:
 
 
 class TemplateJavascript:
+	# Javascript source that is executed before the template is loaded.
+	# It defines the Javascript version of :class:`ObjectWithSuper`.
+	prelude = """
+		class BoundTemplate
+		{
+			constructor(self, template)
+			{
+				let [selfparam, ...params] = template.signature.paramsByPos;
+				let signature = [];
+				for (let param of params)
+				{
+					signature.push(param.name, param.type);
+					if (param.type.endsWith("="))
+						signature.push(param.defaultValue);
+				}
+				this.self = self;
+				this.selfname = selfparam.name;
+				this.template = template;
+				this.name = template.name;
+				this._ul4_signature = new ul4.Signature(...signature);
+				this._ul4_needscontext = true;
+				this._ul4_needsobject = true;
+			}
+
+			[ul4.symbols.render](context, vars)
+			{
+				this.template._renderbound(context, {[this.selfname]: this.self, ...vars});
+			}
+
+			[ul4.symbols.call](context, vars)
+			{
+				return this.template._callbound(context, {[this.selfname]: this.self, ...vars});
+			}
+		}
+
+		class ObjectWithSuper
+		{
+			constructor(self=null, start=0)
+			{
+				this.self = self !== null ? self : this;
+				this.templates = self !== null ? self.templates : [];
+				this.start = start;
+			}
+
+			[ul4.symbols.getattr](attrname)
+			{
+				if (attrname.startsWith("t_"))
+				{
+					for (let template of this.templates.slice(this.start))
+					{
+						if (template.name === attrname.slice(2))
+							return new BoundTemplate(this.self, template);
+					}
+				}
+				throw new ul4.AttributeError(this, attrname);
+			}
+
+			[ul4.symbols.super](template)
+			{
+				return new ObjectWithSuper(this.self, this.templates.indexOf(template) + 1);
+			}
+
+			ul4onload(decoder)
+			{
+				this.templates = decoder.load();
+			}
+		}
+
+		ul4.register("de.livinglogic.ul4.test.objectwithsuper", ObjectWithSuper);
+	"""
+
 	def __init__(self, source, name=None, whitespace="keep", signature=None):
 		self.source = source
 		self.name = name
@@ -407,6 +515,8 @@ class TemplateJavascriptV8(TemplateJavascript):
 			raise ValueError("positional arguments not supported")
 
 		return f"""
+			{self.prelude}
+
 			var template = {self.template.jssource()};
 			var vars = ul4._map2object(ul4.loads({ul4c._asjson(ul4on.dumps(kwargs))}));
 			var globals = ul4._map2object(ul4.loads({ul4c._asjson(ul4on.dumps(globals))}));
@@ -450,6 +560,8 @@ class TemplateJavascriptNode(TemplateJavascript):
 
 		return f"""
 			const ul4 = require('{home}/checkouts/LivingLogic/Javascript.ul4/dist/umd/ul4');
+
+			{self.prelude}
 
 			var template = {self.template.jssource()};
 			var vars = ul4._map2object(ul4.loads({ul4c._asjson(ul4on.dumps(kwargs))}));
@@ -3395,6 +3507,63 @@ def test_function_istemplate(T):
 
 	with raises(unknownkeywordargument):
 		T("<?print istemplate(obj=data)?>").renders(data=None)
+
+
+@pytest.mark.ul4
+def test_function_super(T):
+	with raises(argumentmismatchmessage):
+		T("<?print super()?>").renders()
+
+	with raises(argumentmismatchmessage):
+		T("<?print super(1, 2)?>").renders()
+
+	with raises(unknownkeywordargument):
+		T("<?print super(obj=data)?>").renders(data=None)
+
+	with raises("not supported"):
+		T("<?print super(data)?>").renders(data=42)
+
+	o = ObjectWithSuper(
+		ul4c.Template("<?ul4 foo(self, x)?>1(<?render super(self).t_foo(x + 1)?>)"),
+		ul4c.Template("<?ul4 bar(self)?>B1"),
+		ul4c.Template("<?ul4 foo(self, x)?>2(<?render super(self).t_foo(x + 1)?>)[<?render super(self).t_bar()?>]"),
+		ul4c.Template("<?ul4 foo(self, x)?>3:<?print x?>"),
+		ul4c.Template("<?ul4 bar(self)?>B2"),
+	)
+
+	# Each template continues the search behind itself
+	assert "1(2(3:3)[B2])" == T("<?render o.t_foo(1)?>").renders(o=o)
+
+	# The overridden template can be called too
+	o = ObjectWithSuper(
+		ul4c.Template("<?ul4 foo(self, x)?><?return [x, *super(self).t_foo(x + 1)]?>"),
+		ul4c.Template("<?ul4 foo(self, x)?><?return [x]?>"),
+	)
+	assert "[1, 2]" == T("<?print o.t_foo(1)?>").renders(o=o)
+
+
+@pytest.mark.ul4
+def test_function_super_in_nested_template(T):
+	# A nested template searches behind its outermost template
+	o = ObjectWithSuper(
+		ul4c.Template("<?ul4 foo(self)?><?def inner()?>(<?render super(self).t_foo()?>)<?end def?><?render inner()?>"),
+		ul4c.Template("<?ul4 foo(self)?>2"),
+	)
+	assert "(2)" == T("<?render o.t_foo()?>").renders(o=o)
+
+	# even when it is rendered by another template
+	o = ObjectWithSuper(
+		ul4c.Template("<?ul4 foo(self)?><?def inner()?>(<?render super(self).t_foo()?>)<?end def?><?return inner?>"),
+		ul4c.Template("<?ul4 foo(self)?>2"),
+	)
+	assert "(2)" == T("<?code inner = o.t_foo()?><?render inner()?>").renders(o=o)
+
+	# and when the call isn't the outermost expression of its tag
+	o = ObjectWithSuper(
+		ul4c.Template("<?ul4 foo(self)?><?code result = []?><?code result.append(super(self).t_foo())?><?return result?>"),
+		ul4c.Template("<?ul4 foo(self)?><?return 2?>"),
+	)
+	assert "[2]" == T("<?print o.t_foo()?>").renders(o=o)
 
 
 @pytest.mark.ul4

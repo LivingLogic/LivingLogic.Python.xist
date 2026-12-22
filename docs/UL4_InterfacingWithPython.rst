@@ -129,3 +129,57 @@ be called for all attributes (and should raise an :exc:`AttributeError` for
 nonexistent or readonly attributes)
 
 Without a :meth:`ul4_setattr` method, attributes will never be made writable.
+
+
+.. _UL4_Super:
+
+Overridden templates
+====================
+
+UL4 doesn't know how an object finds the templates that are available as its
+attributes. An object might search for a template in several places, so that
+a template found in one place overrides a template with the same name in a
+later place. To give the overriding template access to the overridden one,
+such an object can implement the method :meth:`ul4_super`.
+
+The UL4 function ``super(obj)`` calls ``obj.ul4_super(template)``, where
+``template`` is the template that contains the call (for a call in a locally
+defined template this is the outermost template), and returns the result.
+:meth:`ul4_super` should return a view of the object whose attributes are
+only searched in the places that come after the place where ``template`` has
+been found::
+
+	from ll import ul4c
+
+	class Layers:
+		def __init__(self, *templates, start=0, obj=None):
+			self.templates = templates
+			self.start = start
+			self.obj = obj if obj is not None else self
+
+		def ul4_getattr(self, name):
+			for template in self.templates[self.start:]:
+				if template.name == name:
+					return ul4c.BoundTemplate(self.obj, template)
+			raise AttributeError(name)
+
+		def ul4_super(self, template):
+			start = self.templates.index(template) + 1
+			return Layers(*self.templates, start=start, obj=self.obj)
+
+	layers = Layers(
+		ul4c.Template("<?ul4 greet(self)?>Hello, <?render super(self).greet()?>!"),
+		ul4c.Template("<?ul4 greet(self)?>World"),
+	)
+
+	template = ul4c.Template("<?render layers.greet()?>")
+	print(template.renders(layers=layers))
+
+This will output ``Hello, World!``.
+
+As the search continues behind the place of the calling template (and not
+behind the place of the template that is requested), a template can use
+``super(obj)`` for templates with other names too.
+
+Calling ``super`` with an object that has no method :meth:`ul4_super` raises
+a :exc:`TypeError`.

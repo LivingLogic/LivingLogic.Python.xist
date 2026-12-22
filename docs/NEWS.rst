@@ -8,6 +8,14 @@ of XIST. For a description of how to update your code to each versions of XIST
 see :ref:`MIGRATION`.
 
 
+Changes in HEAD (released 2026-??-??)
+-------------------------------------
+
+*	Added the UL4 function ``super(obj)``, which gives a template that
+	overrides another template access to the overridden one. Objects support
+	this by implementing the method :meth:`ul4_super` (see :ref:`UL4_Super`).
+
+
 Changes in 5.94 (released 2026-11-18)
 -------------------------------------
 

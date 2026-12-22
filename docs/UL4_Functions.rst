@@ -675,3 +675,12 @@ following description.
 
 ``hasattr`` returns whether the object ``obj`` has an attribute named
 ``attrname``.
+
+
+``super(obj, /)``
+=================
+
+``super`` gives a template that overrides another template access to the
+overridden one: it returns a view of ``obj`` whose templates are only
+searched behind the template that contains the call. This is only supported
+by objects that can provide such a view (see :ref:`UL4_Super`).
