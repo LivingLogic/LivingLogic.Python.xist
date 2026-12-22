@@ -3687,6 +3687,8 @@ class BinaryAST(AST):
 	def validate(self) -> None:
 		if self.obj1.error or self.obj2.error:
 			self.error = Error.SUBNODEERROR
+			self.datatype = None
+			return
 		signature = (self.obj1.datatype, self.obj2.datatype)
 		try:
 			rule = self.rules[signature]
@@ -4075,6 +4077,8 @@ class UnaryAST(AST):
 	def validate(self) -> None:
 		if self.obj.error:
 			self.error = Error.SUBNODEERROR
+			self.datatype = None
+			return
 		signature = (self.obj.datatype,)
 		try:
 			rule = self.rules[signature]
@@ -4183,6 +4187,8 @@ class IfAST(AST):
 	def validate(self) -> None:
 		if self.objif.error or self.objcond.error or self.objelse.error:
 			self.error = Error.SUBNODEERROR
+			self.datatype = None
+			return
 		signature = (self.objif.datatype, self.objcond.datatype, self.objelse.datatype)
 		try:
 			rule = self.rules[signature]
@@ -4290,6 +4296,8 @@ class SliceAST(AST):
 	def validate(self) -> None:
 		if self.obj.error or self.index1.error or self.index2.error:
 			self.error = Error.SUBNODEERROR
+			self.datatype = None
+			return
 		signature = (self.obj.datatype, self.index1.datatype, self.index2.datatype)
 		try:
 			rule = self.rules[signature]
@@ -4389,6 +4397,8 @@ class AttrAST(AST):
 	def validate(self) -> None:
 		if self.obj.error:
 			self.error = Error.SUBNODEERROR
+			self.datatype = None
+			return
 		signature = (self.obj.datatype, self.attrname)
 		try:
 			rule = self.rules[signature]
@@ -4589,6 +4599,8 @@ class MethAST(AST):
 	def validate(self) -> None:
 		if self.obj.error is not None or any(arg.error is not None for arg in self.args):
 			self.error = Error.SUBNODEERROR
+			self.datatype = None
+			return
 		signature = (self.obj.datatype, self.name, *(arg.datatype for arg in self.args))
 		try:
 			rule = self.rules[signature]

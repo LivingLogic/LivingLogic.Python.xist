@@ -197,8 +197,23 @@ def test_query_replacement_var_unavailable_elsewhere(vsql_db, vsql_data):
 	q.from_vsql("p")
 	q.where_vsql("f.name == 'Physics'", f="p.field")
 
-	with pytest.raises(vsql.VSQLUnknownNameError):
+	with pytest.raises(vsql.VSQLUnknownFieldError):
 		q.where_vsql("f.name == 'Physics'")
+
+
+def test_query_error_innermost_cause(vsql_db, vsql_data):
+	# The reported error is the one of the innermost invalid node, not the
+	# one of a node that is only invalid because one of its subnodes is.
+	q = vsql_db.query(p=vsql_db.p)
+
+	for source in ("x.field.name == 'Physics'", "not (x.name + 'x')", "x.name.upper()", "x.name[1:]", "x.name if x.name else 'x'"):
+		with pytest.raises(vsql.VSQLUnknownFieldError) as excinfo:
+			q.where_vsql(source)
+		assert excinfo.value.cause_ast.source() == "x"
+
+	with pytest.raises(vsql.VSQLUnknownNameError) as excinfo:
+		q.where_vsql("p.nix.upper() == 'X'")
+	assert excinfo.value.cause_ast.source() == "p.nix"
 
 
 def test_query_replacement_var_references_replacement_var(vsql_db, vsql_data):

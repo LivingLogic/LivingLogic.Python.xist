@@ -8,6 +8,17 @@ of XIST. For a description of how to update your code to each versions of XIST
 see :ref:`MIGRATION`.
 
 
+Changes in HEAD (released 2026-??-??)
+-------------------------------------
+
+*	When a vSQL expression is invalid because one of its subexpressions is,
+	the exception now reports the innermost invalid subexpression. Before an
+	attribute access, method call, slice or operator overwrote the error of its
+	operands with its own (so e.g. ``r.name.upper()`` with an unknown variable
+	``r`` was reported as an unknown attribute ``name`` instead of as the
+	unknown field ``r``).
+
+
 Changes in 5.95.1 (released 2026-12-22)
 ---------------------------------------
 
