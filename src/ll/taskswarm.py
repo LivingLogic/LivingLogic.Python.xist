@@ -199,7 +199,8 @@ class Swarm:
 
 	All output of the swarm goes through the methods :meth:`format`,
 	:meth:`format_sep` and :meth:`format_task`, so the formatting can be
-	changed by overwriting them in a subclass.
+	changed by overwriting them in a subclass. The text for the iTerm2 session
+	status comes from :meth:`format_session_status`.
 
 	The following attributes influence the formatting and can be changed
 	after the constructor call:
@@ -373,6 +374,35 @@ class Swarm:
 
 		return f" {self.format_sep('::')} ".join(self.format(t.name) for t in task.path())
 
+	def format_session_status(self):
+		"""
+		Return the detail text for the iTerm2 session status of a running swarm.
+
+		The text is plain text in a single line, as iTerm2 shows the session
+		status in the tab title too, where it only gets one line. It consists
+		of the runtime, the number of waiting, running and finished tasks and
+		the current and mean load.
+
+		This method can be overwritten in a subclass to change the text (e.g.
+		to use HTML, if iTerm2 is configured to support HTML in the session
+		status).
+		"""
+		runtime = datetime.datetime.now() - self.started_at
+		runtime = datetime.timedelta(runtime.days, runtime.seconds)
+		return (
+			f"Time {runtime} \N{EM DASH} "
+			"Tasks "
+				f"{self.icon_wait}\N{THIN SPACE}{len(self.pending_tasks):,} wait"
+				" \N{RIGHTWARDS ARROW} "
+				f"{self.icon_run}\N{THIN SPACE}{len(self.running_tasks):,} run"
+				" \N{RIGHTWARDS ARROW} "
+				f"{self.icon_done}\N{THIN SPACE}{self.count_done:,} done"
+			" \N{EM DASH} "
+			"Load "
+				f"{self.current_load:,} now, "
+				f"{self.mean_load:.01f} avg"
+		)
+
 	def submit(self, func, name, *args, **kwargs):
 		"""
 		Submit a new task to the swarm and return the :class:`Task` object.
@@ -439,7 +469,7 @@ class Swarm:
 			pre = f"\033[{c}A\033[K"
 			post = f"\033[{c}B"
 			print(f"{pre}{output}{post}\r", end="", flush=True)
-			status = self.format(t"{datetime.datetime.now() - self.started_at} {'>>':sep} Tasks {self.icon_wait} {len(self.pending_tasks)} wait {'\N{MIDDLE DOT}':sep} {self.icon_run} {len(self.running_tasks)} run {'\N{MIDDLE DOT}':sep} {self.icon_done} {self.count_done} done {'\N{EM DASH}':sep} Load {self.current_load} now {'\N{MIDDLE DOT}':sep} {self.mean_load if self.mean_load is not None else '-'} avg")
+			status = self.format(t"{datetime.datetime.now() - self.started_at} {'>>':sep} Tasks {self.icon_wait} {len(self.pending_tasks)} wait {'\N{RIGHTWARDS ARROW}':sep} {self.icon_run} {len(self.running_tasks)} run {'\N{RIGHTWARDS ARROW}':sep} {self.icon_done} {self.count_done} done {'\N{EM DASH}':sep} Load {self.current_load} now{',':sep} {self.mean_load if self.mean_load is not None else '-'} avg")
 			print(f"\033[1A\033[K{status}\033[1B\r", end="", flush=True)
 
 	def __enter__(self):
@@ -505,23 +535,7 @@ class Swarm:
 				new_task = self.submit(func, name, *args, **kwargs)
 				new_task.parent = task
 				self._schedule_pending_tasks()
-			runtime = datetime.datetime.now() - self.started_at
-			runtime = datetime.timedelta(runtime.days, runtime.seconds)
-			iterm2.set_session_status(
-				detail=
-					f"Time  {runtime}\n"
-					"Tasks "
-						f"{self.icon_wait}\N{THIN SPACE}{len(self.pending_tasks):,} wait"
-						" \N{MIDDLE DOT} "
-						f"{self.icon_run}\N{THIN SPACE}{len(self.running_tasks):,} run"
-						" \N{MIDDLE DOT} "
-						f"{self.icon_done}\N{THIN SPACE}{self.count_done:,} done"
-					"\n"
-					"Load  "
-						f"{self.current_load:,} now"
-						" \N{MIDDLE DOT} "
-						f"{self.mean_load:.01f} avg"
-			)
+			iterm2.set_session_status(detail=self.format_session_status())
 		self.finished_at = datetime.datetime.now()
 		total_wait = sum((task.wait_time for (process, task) in self.tasks.values()), start=datetime.timedelta(0))
 		total_run = sum((task.run_time for (process, task) in self.tasks.values()), start=datetime.timedelta(0))

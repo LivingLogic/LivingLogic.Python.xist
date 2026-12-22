@@ -15,6 +15,11 @@ Changes in HEAD (released 2026-??-??)
 	overrides another template access to the overridden one. Objects support
 	this by implementing the method :meth:`ul4_super` (see :ref:`UL4_Super`).
 
+*	The detail text that :class:`ll.taskswarm.Swarm` shows in the iTerm2
+	session status is now a single line and comes from the new method
+	:meth:`~ll.taskswarm.Swarm.format_session_status`, which can be
+	overwritten in a subclass.
+
 
 Changes in 5.94 (released 2026-11-18)
 -------------------------------------
