@@ -10,6 +10,12 @@ You can download XIST from the Cheeseshop_, go directly to the
 .. autogenerate start
 
 
+5.95 (released 12/22/2026)
+--------------------------
+
+(no files for this version)
+
+
 5.94 (released 11/18/2026)
 --------------------------
 

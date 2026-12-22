@@ -8,7 +8,7 @@ of XIST. For a description of how to update your code to each versions of XIST
 see :ref:`MIGRATION`.
 
 
-Changes in HEAD (released 2026-??-??)
+Changes in 5.95 (released 2026-12-22)
 -------------------------------------
 
 *	Added the UL4 function ``super(obj)``, which gives a template that
