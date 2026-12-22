@@ -249,7 +249,7 @@ description = description.expandtabs(2)
 
 args = dict(
 	name="ll-xist",
-	version="5.95",
+	version="5.95.1",
 	description="Extensible HTML/XML generator, cross-platform templating language, ORM, Oracle utilities and various other tools",
 	long_description=description,
 	long_description_content_type="text/x-rst",

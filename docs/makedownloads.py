@@ -93,6 +93,7 @@ class Version:
 
 with url.Context():
 	versions = [
+		Version("5.95.1", "2026-12-22"),
 		Version("5.95", "2026-12-22"),
 		Version("5.94", "2026-11-18"),
 		Version("5.93", "2026-11-09"),

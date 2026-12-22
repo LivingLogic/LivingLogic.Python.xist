@@ -8,8 +8,8 @@ of XIST. For a description of how to update your code to each versions of XIST
 see :ref:`MIGRATION`.
 
 
-Changes in HEAD (released 2026-??-??)
--------------------------------------
+Changes in 5.95.1 (released 2026-12-22)
+---------------------------------------
 
 *	A UL4 ``<?render?>`` tag that isn't the first thing in its line no longer
 	outputs the indentations of the ``<?render?>`` tags that are currently
