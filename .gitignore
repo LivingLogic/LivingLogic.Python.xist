@@ -11,6 +11,7 @@ node_modules
 package-lock.json
 .pytest_cache
 .vscode
+.env
 docs/sphinx_ll_theme/static/fontawesome-pro-5.13.0-web
 # Created by the test
 report.html
