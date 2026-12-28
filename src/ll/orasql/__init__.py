@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 # cython: language_level=3, always_allow_keywords=True
 
-## Copyright 2004-2022 by LivingLogic AG, Bayreuth/Germany
-## Copyright 2004-2022 by Walter Dörwald
+## Copyright 2004-2026 by LivingLogic AG, Bayreuth/Germany
+## Copyright 2004-2026 by Walter Dörwald
 ##
 ## All Rights Reserved
 ##
@@ -10,13 +10,15 @@
 
 
 """
-:mod:`!ll.orasql` contains utilities for working with cx_Oracle__:
+:mod:`!ll.orasql` contains utilities for working with oracledb__:
 
 *	It allows calling procedures and functions with keyword arguments (via the
 	classes :class:`Procedure` and :class:`Function`).
 
 *	Query results will be put into :class:`Record` objects, where database
-	fields are accessible as object attributes.
+	fields are accessible as object attributes. Queries can be passed as
+	t-strings, where each interpolated value will be passed to the database as
+	a bind parameter.
 
 *	The :class:`Connection` class provides methods for iterating through the
 	database metadata.
@@ -29,16 +31,17 @@
 		oracle://user:pwd@db/view/USER_TABLES.sql
 		oracle://sys:pwd:sysdba@db/
 
-__ https://oracle.github.io/python-cx_Oracle/
+__ https://oracle.github.io/python-oracledb/
 """
 
 
-import urllib.request, urllib.parse, urllib.error, datetime, itertools, io, errno, re, unicodedata, decimal
+import sys, os, urllib.request, urllib.parse, urllib.error, datetime, itertools
+import io, errno, re, unicodedata, decimal, inspect, collections
 from collections import abc
+from string import templatelib
 
-from cx_Oracle import *
-
-from cx_Oracle import __version__ as __cx_oracle_version__
+from oracledb import *
+from oracledb import __version__ as __oracledb_version__
 
 from ll import misc, url as url_
 
@@ -109,17 +112,62 @@ def makeurl(name):
 
 
 def sqlliteral(value):
+	"""
+	Convert `value` to an SQL literal.
+
+	The following types are supported: ``None``, :class:`int`, :class:`float`,
+	:class:`datetime.date`, :class:`datetime.datetime` and :class:`str`.
+	All other types raise a :exc:`TypeError`.
+
+	For example::
+
+		>>> print(orasql.sqlliteral(None))
+		null
+		>>> print(orasql.sqlliteral('foo'))
+		'foo'
+		>>> print(orasql.sqlliteral("foo'bar"))
+		'foo''bar'
+		>>> print(orasql.sqlliteral(datetime.date(2000, 2, 29)))
+		to_date('2000-02-29', 'YYYY-MM-DD')
+	"""
+
 	if value is None:
 		return "null"
-	elif isinstance(value, int):
+	elif isinstance(value, (int, float)):
 		return str(value)
 	elif isinstance(value, datetime.datetime):
 		return f"to_date('{value:%Y-%m-%d %H:%M:%S}', 'YYYY-MM-DD HH24:MI:SS')"
+	elif isinstance(value, datetime.date):
+		return f"to_date('{value:%Y-%m-%d}', 'YYYY-MM-DD')"
 	elif isinstance(value, str):
-		value = value.replace("'", "''")
-		return f"'{value}'"
+		return enquote_literal(value)
 	else:
 		raise TypeError(f"unknown type {type(value)!r}")
+
+
+def flatten_tstring(template: templatelib.Template) -> templatelib.Template:
+	"""
+	Embed interpolations with the format spec ``"l"`` or ``"q"`` into the
+	t-string, returning a flattened version.
+
+	The embedding is done recursively following the rules of
+	:meth:`Cursor.execute`; all other parts are kept unchanged.
+	"""
+	def parts(template):
+		for part in template:
+			if isinstance(part, str):
+				yield part
+			elif part.conversion is None and part.format_spec == "q":
+				if isinstance(part.value, templatelib.Template):
+					yield from parts(part.value)
+				elif part.value is not None:
+					yield str(part.value)
+			elif part.conversion is None and part.format_spec == "l":
+				yield orasql.sqlliteral(part.value)
+			else:
+				yield part
+
+	return templatelib.Template(*parts(template))
 
 
 class Args(dict):
@@ -361,13 +409,19 @@ class Record(tuple, abc.Mapping):
 				p.text(suffix)
 
 
-class SessionPool(SessionPool):
+class ConnectionPool(ConnectionPool):
 	"""
-	:class:`SessionPool` is a subclass of :class:`cx_Oracle.SessionPool`.
+	:class:`ConnectionPool` is a subclass of :class:`oracledb.ConnectionPool`.
 	"""
 
-	def __init__(self, user=None, password=None, dsn=None, **kwargs):
-		super().__init__(user, password, dsn, **{**{"connectiontype": Connection}, **kwargs})
+	def __init__(self, dsn=None, **kwargs):
+		self.module = kwargs.pop("module", None)
+		super().__init__(dsn, **{"connectiontype": Connection, **kwargs})
+
+	def acquire(self, *args, **kwargs):
+		connection = super().acquire(*args, **kwargs)
+		connection.module = oracle_module_name(self.module)
+		return connection
 
 	def connectstring(self):
 		return f"{self.username}@{self.dsn}"
@@ -420,14 +474,25 @@ def owned(obj, owner):
 	return True
 
 
+def oracle_module_name(module):
+	"""
+	Return the value for Oracle's session attribute ``module``.
+	"""
+	if module is None:
+		module = misc.sysinfo.short_script_name[-64:]
+		if module == "<shell>":
+			module = f"<shell pid={os.getpid()}>"
+	return module
+
+
 class Connection(Connection):
 	"""
-	:class:`Connection` is a subclass of :class:`cx_Oracle.Connection`.
+	:class:`Connection` is a subclass of :class:`oracledb.Connection`.
 	"""
 	def __init__(self, *args, **kwargs):
-		"""
+		r"""
 		Create a new connection. In addition to the parameters supported by
-		:func:`cx_Oracle.connect` the following keyword argument is supported.
+		:func:`oracledb.connect` the following keyword argument is supported.
 
 		``readlobs`` : bool or integer
 			If ``readlobs`` is :const:`False` all cursor fetches return
@@ -441,9 +506,9 @@ class Connection(Connection):
 			If ``decimal`` is :const:`True` numbers will be returned as
 			:class:`decimal.Decimal` objects, else :class:`float` will be used.
 
-		Furthermore the ``clientinfo`` will be automatically set to the name
-		of the currently running script (except if the ``clientinfo`` keyword
-		argument is given and :const:`None`).
+		Furthermore ``module`` will automatically be set to the currently running
+		script on the next database round-trip. To skip that, pass ``module``
+		yourself. Use ``None`` to get :mod:`oracledb`\s default value.
 		"""
 		if "readlobs" in kwargs:
 			kwargs = kwargs.copy()
@@ -451,13 +516,10 @@ class Connection(Connection):
 		else:
 			self.readlobs = False
 		self.decimal = kwargs.pop("decimal", False)
+		super().__init__(*args, **kwargs)
+		self.module = oracle_module_name(kwargs.get("module", None))
 		if self.decimal:
 			self.outputtypehandler = self._numbersasdecimal
-		clientinfo = kwargs.pop("clientinfo", misc.sysinfo.short_script_name[-64:])
-		super().__init__(*args, **kwargs)
-		if clientinfo is not None:
-			self.clientinfo = clientinfo
-			self.commit()
 		self.mode = kwargs.get("mode")
 		self._ddprefix = None # Do we have access to the ``DBA_*`` views?
 		self._ddprefixargs = None # Do we have access to the ``DBA_ARGUMENTS`` view (which doesn't exist in Oracle 10)?
@@ -519,21 +581,20 @@ class Connection(Connection):
 			def do(table):
 				if table not in done:
 					done.add(table)
-					query = f"""
+					cursor.execute(t"""
 						select
 							ac1.table_name,
 							decode(ac1.owner, user, null, ac1.owner) as owner
 						from
-							{ddprefix}_constraints ac1,
-							{ddprefix}_constraints ac2
+							{ddprefix:q}_constraints ac1,
+							{ddprefix:q}_constraints ac2
 						where
 							ac1.constraint_type = 'R' and
-							ac2.table_name = :name and
-							ac2.owner = nvl(:owner, user) and
+							ac2.table_name = {table.name} and
+							ac2.owner = nvl({table.owner}, user) and
 							ac1.r_constraint_name = ac2.constraint_name and
 							ac1.r_owner = ac2.owner
-					"""
-					cursor.execute(query, name=table.name, owner=table.owner)
+					""")
 					for rec in cursor.fetchall():
 						try:
 							t2 = tables[(rec.table_name, rec.owner)]
@@ -584,7 +645,7 @@ class Connection(Connection):
 		"""
 		Generator that yields the sequences, tables, primary keys, foreign keys,
 		table and columns comments, unique constraints, indexes, views, functions,
-		procedures, packages, types and jobsin the current users schema
+		procedures, packages, types and jobs in the current users schema
 		(or all users schemas) in a specified order.
 
 		``mode`` specifies the order in which objects will be yielded:
@@ -606,15 +667,20 @@ class Connection(Connection):
 		if mode not in {"create", "drop", "flat"}:
 			raise UnknownModeError(mode)
 
+		cursor = self.cursor()
+		# Prefetch all dependency info to speed up calls to each objects
+		# :meth:`references` or :meth:`referencedby`.
+		cache = Cache(cursor)
+
 		done = set()
 
 		def do(obj):
 			if mode == "create":
-				for subobj in obj.referencesall(self, done):
+				for subobj in obj.referencesall(self, done, cache):
 					if owned(subobj, owner):
 						yield subobj
 			elif mode == "drop":
-				for subobj in obj.referencedbyall(self, done):
+				for subobj in obj.referencedbyall(self, done, cache):
 					if owned(subobj, owner):
 						yield subobj
 			else:
@@ -637,7 +703,7 @@ class Connection(Connection):
 
 				# Column comments
 				for comment in table.comments():
-					# No dependency checks necessary, but use ``do`` anyway
+					# No dependency checks necessary, but use ``do`` anyway (this does no queries)
 					yield from do(comment)
 
 				# Primary key
@@ -664,19 +730,17 @@ class Connection(Connection):
 
 	def _getobject(self, name, owner=None):
 		cursor = self.cursor()
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				object_name,
 				decode(owner, user, null, owner) as owner,
 				object_type
 			from
-				{ddprefix}_objects
+				{cursor.ddprefix():q}_objects
 			where
-				object_name = :object_name and
-				owner = nvl(:owner, user)
-		"""
-		cursor.execute(query, object_name=name, owner=owner)
+				object_name = {name} and
+				owner = nvl({owner}, user)
+		""")
 		rec = cursor.fetchone()
 		if rec is not None:
 			type = rec.object_type.lower()
@@ -705,8 +769,8 @@ class Connection(Connection):
 		cursor = self.cursor()
 		ddprefix = cursor.ddprefix()
 		if "." in name:
-			name = name.split(".")
-			query = f"""
+			(package_name, object_name) = name.split(".")
+			cursor.execute(t"""
 				select
 					decode(owner, user, null, owner) as owner,
 					object_name || '.' || procedure_name as object_name,
@@ -715,11 +779,11 @@ class Connection(Connection):
 							select
 								count(*)
 							from
-								{ddprefix}_arguments
+								{ddprefix:q}_arguments
 							where
-								owner = nvl(:owner, user) and
-								lower(object_name) = lower(:object_name) and
-								lower(package_name) = lower(:package_name) and
+								owner = nvl({owner}, user) and
+								lower(object_name) = lower({object_name}) and
+								lower(package_name) = lower({package_name}) and
 								argument_name is null
 						),
 						0,
@@ -727,26 +791,24 @@ class Connection(Connection):
 						'function'
 					) as object_type
 				from
-					{ddprefix}_procedures
+					{ddprefix:q}_procedures
 				where
-					lower(procedure_name) = lower(:object_name) and
-					lower(owner) = lower(nvl(:owner, user)) and
-					lower(object_name) = lower(:package_name)
-			"""
-			cursor.execute(query, object_name=name[1], package_name=name[0], owner=owner)
+					lower(procedure_name) = lower({object_name}) and
+					lower(owner) = lower(nvl({owner}, user)) and
+					lower(object_name) = lower({package_name})
+			""")
 		else:
-			query = f"""
+			cursor.execute(t"""
 				select
 					object_name,
 					decode(owner, user, null, owner) as owner,
 					object_type
 				from
-					{ddprefix}_objects
+					{ddprefix:q}_objects
 				where
-					lower(object_name) = lower(:object_name) and
-					lower(owner) = lower(nvl(:owner, user))
-			"""
-			cursor.execute(query, object_name=name, owner=owner)
+					lower(object_name) = lower({name}) and
+					lower(owner) = lower(nvl({owner}, user))
+			""")
 
 		for rec in cursor:
 			type = rec.object_type.lower()
@@ -779,6 +841,8 @@ class Connection(Connection):
 		return self.object_named(name, owner=None)
 
 
+connect_oracledb = connect
+
 def connect(*args, **kwargs):
 	"""
 	Create a connection to the database and return a :class:`Connection` object.
@@ -786,9 +850,20 @@ def connect(*args, **kwargs):
 	return Connection(*args, **kwargs)
 
 
+create_pool_oracledb = create_pool
+
+def create_pool(*args, module=None, **kwargs):
+	"""
+	Create a connection pool and return a :class:`ConnectionPool` object.
+	"""
+	pool = create_pool_oracledb(*args, **{"pool_class": ConnectionPool, **kwargs})
+	pool.module = module
+	return pool
+
+
 class Cursor(Cursor):
 	"""
-	A subclass of the cursor class in :mod:`cx_Oracle`. The "fetch" methods
+	A subclass of the cursor class in :mod:`oracledb`. The "fetch" methods
 	will return records as :class:`Record` objects and  ``LOB`` values will be
 	returned as :class:`LOBStream` objects or :class:`str`/:class:`bytes` objects
 	(depending on the cursors :attr:`readlobs` attribute).
@@ -838,6 +913,12 @@ class Cursor(Cursor):
 		return self.connection._ddprefixargs
 
 	def execute(self, statement, parameters=None, **kwargs):
+		"""
+		Executes the statement ``statement`` against the database.
+
+		This works similar to :meth:`oracledb.Cursor.execute`, but results are
+		wrapped in :class:`Record` objects.
+		"""
 		if parameters is not None:
 			result = super().execute(statement, parameters, **kwargs)
 		else:
@@ -860,6 +941,149 @@ class Cursor(Cursor):
 ### Classes used for database meta data
 ###
 
+class Cache:
+	"""
+	Collects dependencies of objects that are not in system schemas.
+
+	This is used to speed up :meth:`Connection.objects` with ``mode="create"``
+	or ``mode="drop"``.
+	"""
+
+	def __init__(self, cursor):
+		self.cursor = cursor
+		self.ddprefix = cursor.ddprefix()
+		self._dependencies = None
+		self._references = None
+		self._referencedby = None
+		self._indexes = None
+		self._mviews = None
+		self._constraints = None
+		self._constraints_by_constraint = None
+		self._constraints_by_referenced_constraint = None
+
+	@property
+	def dependencies(self):
+		if self._dependencies is None:
+			self.cursor.execute(f"""
+				select
+					type,
+					decode(owner, user, null, owner) as owner,
+					name,
+					referenced_type,
+					decode(referenced_owner, user, null, referenced_owner) as referenced_owner,
+					referenced_name
+				from
+					{self.ddprefix}_dependencies
+				where
+					type != 'NON-EXISTENT' and
+					owner not in (select username from {self.ddprefix}_users where oracle_maintained = 'Y') and
+					referenced_owner not in (select username from {self.ddprefix}_users where oracle_maintained = 'Y')
+				order by
+					owner,
+					name,
+					referenced_owner,
+					referenced_name
+			""")
+			self._dependencies = self.cursor.fetchall()
+		return self._dependencies
+
+	@property
+	def references(self):
+		if self._references is None:
+			self._references = collections.defaultdict(list)
+			for rec in self.dependencies:
+				self.references[(rec.type, rec.owner, rec.name)].append(rec)
+		return self._references
+
+	@property
+	def referencedby(self):
+		if self._referencedby is None:
+			self._referenceby = collections.defaultdict(list)
+			for rec in self.dependencies:
+				self.referencedby[(rec.referenced_type, rec.referenced_owner, rec.referenced_name)].append(rec)
+		return self._referencedby
+
+	@property
+	def indexes(self):
+		if self._indexes is None:
+			self.cursor.execute(f"""
+				select
+					decode(owner, user, null, owner) as owner,
+					index_name,
+					index_type,
+					parameters
+				from
+					{self.ddprefix}_indexes
+				where
+					owner not in (select username from {self.ddprefix}_users where oracle_maintained = 'Y')
+				order by
+					owner,
+					index_name
+			""")
+			self._indexes = {(r.owner, r.index_name) : r for r in self.cursor}
+		return self._indexes
+
+	@property
+	def mviews(self):
+		if self._mviews is None:
+			self.cursor.execute(f"""
+				select
+					decode(owner, user, null, owner) as owner,
+					mview_name
+				from
+					{self.ddprefix}_mviews
+				where
+					owner not in (select username from {self.ddprefix}_users where oracle_maintained = 'Y')
+				order by
+					owner,
+					mview_name
+			""")
+			self._mviews = {(r.owner, r.index_name) : r for r in self.cursor}
+		return self._mviews
+
+	@property
+	def constraints(self):
+		if self._constraints is None:
+			self.cursor.execute(f"""
+				select
+					constraint_type,
+					decode(owner, user, null, owner) as owner,
+					constraint_name,
+					table_name,
+					decode(r_owner, user, null, r_owner) as r_owner,
+					r_constraint_name,
+					decode(index_owner, user, null, index_owner) as index_owner,
+					index_name
+				from
+					{self.ddprefix}_constraints
+				where
+					owner not in (select username from {self.ddprefix}_users where oracle_maintained = 'Y') and
+					generated = 'USER NAME'
+				order by
+					r_owner,
+					r_constraint_name,
+					owner,
+					constraint_name
+			""")
+			self._constraints = self.cursor.fetchall()
+		return self._constraints
+
+	@property
+	def constraints_by_constraint(self):
+		if self._constraints_by_constraint is None:
+			self._constraints_by_constraint = {(r.owner, r.constraint_name): r for r in self.constraints}
+		return self._constraints_by_constraint
+
+	@property
+	def constraints_by_referenced_constraint(self):
+		if self._constraints_by_referenced_constraint is None:
+			self._constraints_by_referenced_constraint = collections.defaultdict(list)
+			for rec in self.constraints:
+				if rec.r_owner is not None or rec.r_constraint_name is not None:
+					self._constraints_by_referenced_constraint[(rec.r_owner, rec.r_constraint_name)].append(rec)
+		return self._constraints_by_referenced_constraint
+
+
 class MixinNormalDates:
 	"""
 	Mixin class that provides methods for determining creation and modification
@@ -867,18 +1091,16 @@ class MixinNormalDates:
 	"""
 	def cdate(self, connection=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				sys_extract_utc(from_tz(cast(created as timestamp), dbtimezone))
 			from
-				{ddprefix}_objects
+				{cursor.ddprefix():q}_objects
 			where
-				lower(object_type) = :type and
-				object_name = :name and
-				owner = nvl(:owner, user)
-		"""
-		cursor.execute(query, type=self.__class__.type, name=self.name, owner=self.owner)
+				lower(object_type) = {self.__class__.type} and
+				object_name = {self.name} and
+				owner = nvl({self.owner}, user)
+		""")
 		row = cursor.fetchone()
 		if row is None:
 			raise SQLObjectNotFoundError(self)
@@ -886,18 +1108,16 @@ class MixinNormalDates:
 
 	def udate(self, connection=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				sys_extract_utc(from_tz(cast(last_ddl_time as timestamp), dbtimezone))
 			from
-				{ddprefix}_objects
+				{cursor.ddprefix():q}_objects
 			where
-				lower(object_type) = :type and
-				object_name = :name and
-				owner = nvl(:owner, user)
-		"""
-		cursor.execute(query, type=self.__class__.type, name=self.name, owner=self.owner)
+				lower(object_type) = {self.__class__.type} and
+				object_name = {self.name} and
+				owner = nvl({self.owner}, user)
+		""")
 		row = cursor.fetchone()
 		if row is None:
 			raise SQLObjectNotFoundError(self)
@@ -911,37 +1131,33 @@ class MixinCodeSQL:
 	"""
 	def exists(self, connection=None, term=True):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				1
 			from
-				{ddprefix}_source
+				{cursor.ddprefix():q}_source
 			where
-				type = :type and
-				owner = nvl(:owner, user) and
-				name = :name
-		"""
-		cursor.execute(query, type=self.__class__.type.upper(), owner=self.owner, name=self.name)
+				type = {self.__class__.type.upper()} and
+				owner = nvl({self.owner}, user) and
+				name = {self.name}
+		""")
 		rec = cursor.fetchone()
 		return rec is not None
 
 	def createsql(self, connection=None, term=True):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				text
 			from
-				{ddprefix}_source
+				{cursor.ddprefix():q}_source
 			where
-				type = :type and
-				owner = nvl(:owner, user) and
-				name = :name
+				type = {self.__class__.type.upper()} and
+				owner = nvl({self.owner}, user) and
+				name = {self.name}
 			order by
 				line
-		"""
-		cursor.execute(query, type=self.__class__.type.upper(), owner=self.owner, name=self.name)
+		""")
 		code = "\n".join((rec.text or "").rstrip() for rec in cursor) # sqlplus strips trailing spaces when executing SQL scripts, so we do that too
 		if not code:
 			return ""
@@ -1081,7 +1297,7 @@ class SchemaObject(object, metaclass=_SchemaObject_meta):
 		"""
 		return None
 
-	def references(self, connection=None, done=None):
+	def references(self, connection=None, cache=None):
 		"""
 		Objects directly used by ``self``.
 
@@ -1089,14 +1305,18 @@ class SchemaObject(object, metaclass=_SchemaObject_meta):
 		connection from which to fetch data. If ``connection`` is :const:`None`
 		the connection from which ``self`` has been extracted will be used. If
 		there is not such connection, you'll get an exception.
+
+		``cache`` can be a :class:`Cache` object, which will speed up this
+		method call, since this object already contains all dependencies.
 		"""
 		yield from ()
 
-	def referencesall(self, connection=None, done=None):
+	def referencesall(self, connection=None, done=None, cache=None):
 		"""
 		All objects used by ``self`` (recursively).
 
-		For the meaning of ``connection`` see :meth:`references`.
+		For the meaning of ``connection`` and ``cache`` see
+		:meth:`references`.
 
 		``done`` is used internally and shouldn't be passed.
 		"""
@@ -1104,23 +1324,25 @@ class SchemaObject(object, metaclass=_SchemaObject_meta):
 			done = set()
 		if self not in done:
 			done.add(self)
-			for obj in self.references(connection):
-				yield from obj.referencesall(connection, done)
+			for obj in self.references(connection, cache):
+				yield from obj.referencesall(connection, done, cache)
 			yield self
 
-	def referencedby(self, connection=None):
+	def referencedby(self, connection=None, cache=None):
 		"""
 		Objects using ``self``.
 
-		For the meaning of ``connection`` see :meth:`references`.
+		For the meaning of ``connection`` and ``cache`` see
+		:meth:`references`.
 		"""
 		yield from ()
 
-	def referencedbyall(self, connection=None, done=None):
+	def referencedbyall(self, connection=None, done=None, cache=None):
 		"""
 		All objects depending on ``self`` (recursively).
 
-		For the meaning of ``connection`` see :meth:`references`.
+		For the meaning of ``connection`` and ``cache`` see
+		:meth:`references`.
 
 		``done`` is used internally and shouldn't be passed.
 		"""
@@ -1189,27 +1411,30 @@ class OwnedSchemaObject(SchemaObject):
 	def getfullname(self):
 		return getfullname(self.name, self.owner)
 
-	def references(self, connection=None):
+	def references(self, connection=None, cache=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
-			select
-				referenced_type,
-				decode(referenced_owner, user, null, referenced_owner) as referenced_owner,
-				referenced_name
-			from
-				{ddprefix}_dependencies
-			where
-				type=upper(:type) and
-				name=:name and
-				owner=nvl(:owner, user) and
-				type != 'NON-EXISTENT'
-			order by
-				referenced_owner,
-				referenced_name
-		"""
-		cursor.execute(query, type=self.type, name=self.name, owner=self.owner)
-		for rec in cursor.fetchall():
+		if cache is not None:
+			key = (self.type.upper(), self.owner, self.name)
+			records = cache.references[key]
+		else:
+			cursor.execute(t"""
+				select
+					referenced_type,
+					decode(referenced_owner, user, null, referenced_owner) as referenced_owner,
+					referenced_name
+				from
+					{cursor.ddprefix():q}_dependencies
+				where
+					type=upper({self.type}) and
+					name={self.name} and
+					owner=nvl({self.owner}, user) and
+					type != 'NON-EXISTENT'
+				order by
+					referenced_owner,
+					referenced_name
+			""")
+			records = cursor.fetchall()
+		for rec in records:
 			try:
 				cls = SchemaObject.name2type[rec.referenced_type.lower()]
 			except KeyError:
@@ -1217,27 +1442,30 @@ class OwnedSchemaObject(SchemaObject):
 			else:
 				yield cls(rec.referenced_name, rec.referenced_owner, connection)
 
-	def referencedby(self, connection=None):
+	def referencedby(self, connection=None, cache=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
-			select
-				type,
-				decode(owner, user, null, owner) as owner,
-				name
-			from
-				{ddprefix}_dependencies
-			where
-				referenced_type = :type and
-				referenced_name = :name and
-				referenced_owner = nvl(:owner, user) and
-				type != 'NON-EXISTENT'
-			order by
-				owner,
-				name
-		"""
-		cursor.execute(query, type=self.type.upper(), name=self.name, owner=self.owner)
-		for rec in cursor.fetchall():
+		if cache is not None:
+			key = (self.type.upper(), self.owner, self.name)
+			records = cache.referencedby[key]
+		else:
+			cursor.execute(t"""
+				select
+					type,
+					decode(owner, user, null, owner) as owner,
+					name
+				from
+					{cursor.ddprefix():q}_dependencies
+				where
+					referenced_type = {self.type.upper()} and
+					referenced_name = {self.name} and
+					referenced_owner = nvl({self.owner}, user) and
+					type != 'NON-EXISTENT'
+				order by
+					owner,
+					name
+			""")
+			records = cursor.fetchall()
+		for rec in records:
 			try:
 				type = SchemaObject.name2type[rec.type.lower()]
 			except KeyError:
@@ -1257,70 +1485,66 @@ class OwnedSchemaObject(SchemaObject):
 		cursor = connection.cursor()
 		ddprefix = cursor.ddprefix()
 		if owner is None:
-			query = """
+			cursor.execute(t"""
 				select
 					null as owner,
 					object_name
 				from
 					user_objects
 				where
-					object_type = :type and
+					object_type = {cls.type.upper()} and
 					object_name not like 'BIN$%' and
 					object_name not like 'DR$%'
 				order by
 					object_name
-			"""
-			cursor.execute(query, type=cls.type.upper())
+			""")
 		elif owner is ALL:
-			query = f"""
+			cursor.execute(t"""
 				select
 					decode(owner, user, null, owner) as owner,
 					object_name
 				from
-					{ddprefix}_objects
+					{ddprefix:q}_objects
 				where
-					object_type = :type and
+					object_type = {cls.type.upper()} and
 					object_name not like 'BIN$%' and
 					object_name not like 'DR$%'
 				order by
 					owner,
 					object_name
-			"""
-			cursor.execute(query, type=cls.type.upper())
+			""")
 		elif isinstance(owner, str):
-			query = f"""
+			cursor.execute(t"""
 				select
 					decode(owner, user, null, owner) as owner,
 					object_name
 				from
-					{ddprefix}_objects
+					{ddprefix:q}_objects
 				where
-					object_type = :type and
+					object_type = {cls.type.upper()} and
 					object_name not like 'BIN$%' and
 					object_name not like 'DR$%' and
-					owner = :owner
+					owner = {owner}
 				order by
 					owner,
 					object_name
-			"""
-			cursor.execute(query, type=cls.type.upper(), owner=owner)
+			""")
 		else:
-			query = f"""
+			cursor.execute(t"""
 				select
 					decode(owner, user, null, owner) as owner,
 					object_name
 				from
-					{ddprefix}_objects
+					{ddprefix:q}_objects
 				where
-					object_type = :type and
+					object_type = {cls.type.upper()} and
 					object_name not like 'BIN$%' and
 					object_name not like 'DR$%' and
-					owner in ({', '.join(sqlstr(o) for o in owner)})
+					owner in ({', '.join(sqlstr(o) for o in owner):q})
 				order by
 					owner,
 					object_name
-			"""
-			cursor.execute(query, type=cls.type.upper())
+			""")
 		for row in cursor:
 			yield (row.object_name, row.owner)
 
@@ -1339,18 +1563,16 @@ class OwnedSchemaObject(SchemaObject):
 		Generator that yields all synonyms for this object.
 		"""
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				decode(owner, user, null, owner) as owner,
 				synonym_name
 			from
-				{ddprefix}_synonyms
+				{cursor.ddprefix():q}_synonyms
 			where
-				table_owner=nvl(:owner, user) and
-				table_name=:name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				table_owner=nvl({self.owner}, user) and
+				table_name={self.name}
+		""")
 		for rec in cursor:
 			yield Synonym(rec.synonym_name, rec.owner, connection)
 
@@ -1360,7 +1582,7 @@ class OwnedSchemaObject(SchemaObject):
 		"""
 		(connection, cursor) = self.getcursor(connection)
 		if self.owner is None:
-			query = """
+			cursor.execute(t"""
 				select
 					decode(owner, user, null, owner) as owner,
 					privilege,
@@ -1371,18 +1593,16 @@ class OwnedSchemaObject(SchemaObject):
 					user_tab_privs
 				where
 					owner = user and
-					table_name = :name
+					table_name = {self.name}
 				order by
 					grantor,
 					privilege,
 					grantee
-			"""
-			cursor.execute(query, name=self.name)
+			""")
 		else:
-			ddprefix = cursor.ddprefix()
 			# The column names in ``ALL_TAB_PRIVS`` and ``DBA_TAB_PRIVS`` are different, so we have to use two different queries
-			if ddprefix == "all":
-				query = """
+			if cursor.ddprefix() == "all":
+				cursor.execute(t"""
 					select
 						decode(table_schema, user, null, table_schema) as owner,
 						privilege,
@@ -1392,16 +1612,16 @@ class OwnedSchemaObject(SchemaObject):
 					from
 						all_tab_privs
 					where
-						table_schema = nvl(:owner, user) and
-						table_name = :name
+						table_schema = nvl({self.owner}, user) and
+						table_name = {self.name}
 					order by
 						grantor,
 						table_name,
 						privilege,
 						grantee
-				"""
+				""")
 			else:
-				query = """
+				cursor.execute(t"""
 					select
 						decode(owner, user, null, owner) as owner,
 						privilege,
@@ -1411,15 +1631,14 @@ class OwnedSchemaObject(SchemaObject):
 					from
 						dba_tab_privs
 					where
-						owner = nvl(:owner, user) and
-						table_name = :name
+						owner = nvl({self.owner}, user) and
+						table_name = {self.name}
 					order by
 						grantor,
 						table_name,
 						privilege,
 						grantee
-				"""
-			cursor.execute(query, name=self.name, owner=self.owner)
+				""")
 		for rec in cursor:
 			yield Privilege(rec.privilege, rec.object, rec.grantor, rec.grantee, rec.owner, connection)
 
@@ -1432,17 +1651,15 @@ class Sequence(MixinNormalDates, OwnedSchemaObject):
 
 	def _createsql(self, connection, term, copyvalue):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				*
 			from
-				{ddprefix}_sequences
+				{cursor.ddprefix():q}_sequences
 			where
-				sequence_owner = nvl(:owner, user) and
-				sequence_name = :name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				sequence_owner = nvl({self.owner}, user) and
+				sequence_name = {self.name}
+		""")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
@@ -1470,17 +1687,15 @@ class Sequence(MixinNormalDates, OwnedSchemaObject):
 
 	def exists(self, connection=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				1
 			from
-				{ddprefix}_sequences
+				{cursor.ddprefix():q}_sequences
 			where
-				sequence_owner = nvl(:owner, user) and
-				sequence_name = :name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				sequence_owner = nvl({self.owner}, user) and
+				sequence_name = {self.name}
+		""")
 		rec = cursor.fetchone()
 		return rec is not None
 
@@ -1506,7 +1721,7 @@ class Sequence(MixinNormalDates, OwnedSchemaObject):
 		code = f"create sequence {self.getfullname()}\n{code[3]}"
 		return code
 
-	def references(self, connection=None, done=None):
+	def references(self, connection=None, cache=None):
 		# Shortcut: a sequence doesn't depend on anything
 		yield from ()
 
@@ -1568,25 +1783,24 @@ class Table(MixinNormalDates, OwnedSchemaObject):
 
 		# Find the fields that where used for an inline primary key constraint,
 		# as we want to regenerate it as part of the create table statement
-		query = f"""
+		cursor.execute(t"""
 			select
 				column_name
 			from
-				{ddprefix}_constraints c,
-				{ddprefix}_cons_columns cc
+				{ddprefix:q}_constraints c,
+				{ddprefix:q}_cons_columns cc
 			where
 				c.constraint_type = 'P' and
 				c.generated = 'GENERATED NAME' and
-				c.owner = nvl(:owner, user) and
-				c.table_name = :name and
+				c.owner = nvl({self.owner}, user) and
+				c.table_name = {self.name} and
 				c.constraint_name = cc.constraint_name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+		""")
 		_inlinepkfields = {rec.column_name for rec in cursor}
 
 		(organization, logging, compression) = self._info(connection)
 
-		query = f"""
+		cursor.execute(t"""
 			select
 				c.column_name,
 				c.data_type,
@@ -1598,18 +1812,17 @@ class Table(MixinNormalDates, OwnedSchemaObject):
 				c.nullable,
 				decode(l.compression, 'NO', null, 'NONE', null, l.compression) as compression
 			from
-				{ddprefix}_tab_columns c,
-				{ddprefix}_lobs l
+				{ddprefix:q}_tab_columns c,
+				{ddprefix:q}_lobs l
 			where
-				c.owner = nvl(:owner, user) and
-				c.table_name = :name and
+				c.owner = nvl({self.owner}, user) and
+				c.table_name = {self.name} and
 				c.owner = l.owner(+) and
 				c.table_name = l.table_name(+) and
 				c.column_name = l.column_name(+)
 			order by
 				column_id asc
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+		""")
 		recs = cursor.fetchall()
 		code = [f"create table {self.getfullname()}\n(\n"]
 		for (i, rec) in enumerate(recs):
@@ -1645,17 +1858,15 @@ class Table(MixinNormalDates, OwnedSchemaObject):
 		(connection, cursor) = self.getcursor(connection)
 		if self.ismview(connection):
 			return False
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				1
 			from
-				{ddprefix}_tables
+				{cursor.ddprefix():q}_tables
 			where
-				owner = nvl(:owner, user) and
-				table_name = :name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner = nvl({self.owner}, user) and
+				table_name = {self.name}
+		""")
 		rec = cursor.fetchone()
 		return rec is not None
 
@@ -1674,49 +1885,48 @@ class Table(MixinNormalDates, OwnedSchemaObject):
 		code = f"create table {self.getfullname()}\n{code[3]}"
 		return code
 
-	def mview(self, connection=None):
+	def mview(self, connection=None, cache=None):
 		"""
 		The materialized view this table belongs to (or :const:`None` if it's a
 		real table).
 		"""
-		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
-			select
-				mview_name
-			from
-				{ddprefix}_mviews
-			where
-				owner = nvl(:owner, user) and
-				mview_name = :name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
-		rec = cursor.fetchone()
+		if cache is not None:
+			rec = cache.mviews.get((self.owner, self.name), None)
+		else:
+			(connection, cursor) = self.getcursor(connection)
+			cursor.execute(t"""
+				select
+					mview_name
+				from
+					{cursor.ddprefix():q}_mviews
+				where
+					owner = nvl({self.owner}, user) and
+					mview_name = {self.name}
+			""")
+			rec = cursor.fetchone()
 		if rec is not None:
 			rec = MaterializedView(self.name, self.owner, connection)
 		return rec
 
-	def ismview(self, connection=None):
+	def ismview(self, connection=None, cache=None):
 		"""
 		Is this table a materialized view?
 		"""
-		return self.mview(connection) is not None
+		return self.mview(connection, cache) is not None
 
 	def _info(self, connection=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				logging,
 				iot_type,
 				compress_for
 			from
-				{ddprefix}_tables
+				{cursor.ddprefix():q}_tables
 			where
-				owner = nvl(:owner, user) and
-				table_name = :name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner = nvl({self.owner}, user) and
+				table_name = {self.name}
+		""")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
@@ -1789,25 +1999,27 @@ class Table(MixinNormalDates, OwnedSchemaObject):
 			"""
 			cursor.execute(query)
 		elif isinstance(owner, str):
-			query = f"""
+			cursor.execute(t"""
 				select
 					decode(owner, user, null, owner) as owner,
 					table_name
 				from
-					{ddprefix}_tables
+					{ddprefix:q}_tables
 				where
 					table_name not like 'BIN$%' and
-					table_name not like 'DR$%'
+					table_name not like 'DR$%' and
+					owner = {owner}
 				minus
 					select decode(owner, user, null, owner) as owner,
 					mview_name as table_name
 				from
-					{ddprefix}_mviews
+					{ddprefix:q}_mviews
+				where
+					owner = {owner}
 				order by
 					owner,
 					table_name
-			"""
-			cursor.execute(query, owner=owner)
+			""")
 		else:
 			query = f"""
 				select
@@ -1840,19 +2052,17 @@ class Table(MixinNormalDates, OwnedSchemaObject):
 		Generator that yields all column objects of this table.
 		"""
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				column_name
 			from
-				{ddprefix}_tab_columns
+				{cursor.ddprefix():q}_tab_columns
 			where
-				owner=nvl(:owner, user) and
-				table_name=:name
+				owner=nvl({self.owner}, user) and
+				table_name={self.name}
 			order by
 				column_id
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+		""")
 		for rec in cursor:
 			yield Column(f"{self.name}.{rec.column_name}", self.owner, connection)
 
@@ -1876,39 +2086,35 @@ class Table(MixinNormalDates, OwnedSchemaObject):
 		Generator that yields all column comments of this table.
 		"""
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				column_name
 			from
-				{ddprefix}_tab_columns
+				{cursor.ddprefix():q}_tab_columns
 			where
-				owner = nvl(:owner, user) and
-				table_name = :name
+				owner = nvl({self.owner}, user) and
+				table_name = {self.name}
 			order by
 				column_id
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+		""")
 		for rec in cursor:
 			yield ColumnComment(f"{self.name}.{rec.column_name}", self.owner, connection)
 
 	def _iterconstraints(self, connection, cond):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				decode(owner, user, null, owner) as owner,
 				constraint_type,
 				constraint_name
 			from
-				{ddprefix}_constraints
+				{cursor.ddprefix():q}_constraints
 			where
 				generated = 'USER NAME' and
-				constraint_type {cond} and
-				owner = nvl(:owner, user) and
-				table_name = :name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				constraint_type {cond:q} and
+				owner = nvl({self.owner}, user) and
+				table_name = {self.name}
+		""")
 		types = {"P": PrimaryKey, "U": UniqueConstraint, "R": ForeignKey, "C": CheckConstraint}
 		for rec in cursor:
 			yield types[rec.constraint_type](rec.constraint_name, rec.owner, connection)
@@ -1944,20 +2150,20 @@ class Table(MixinNormalDates, OwnedSchemaObject):
 		"""
 		return self._iterconstraints(connection, "= 'C'")
 
-	def references(self, connection=None):
+	def references(self, connection=None, cache=None):
 		connection = self.getconnection(connection)
 		# A table doesn't depend on anything ...
-		mview = self.mview(connection)
+		mview = self.mview(connection, cache)
 		if mview is not None:
 			# ... unless it was created by a materialized view, in which case it depends on the view
 			yield mview
 
-	def referencedby(self, connection=None):
+	def referencedby(self, connection=None, cache=None):
 		if not self.ismview(connection):
 			yield self.comment(connection)
 			yield from self.comments(connection)
 			yield from self.constraints(connection)
-		for obj in super().referencedby(connection):
+		for obj in super().referencedby(connection, cache):
 			# skip the materialized view
 			if not isinstance(obj, MaterializedView) or obj.name != self.name or obj.owner != self.owner:
 				yield obj
@@ -1971,17 +2177,15 @@ class TableComment(OwnedSchemaObject):
 
 	def exists(self, connection=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				comments
 			from
-				{ddprefix}_tab_comments
+				{cursor.ddprefix():q}_tab_comments
 			where
-				owner=nvl(:owner, user) and
-				table_name=:name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner=nvl({self.owner}, user) and
+				table_name={self.name}
+		""")
 		rec = cursor.fetchone()
 		return rec is not None
 
@@ -1990,17 +2194,15 @@ class TableComment(OwnedSchemaObject):
 		Return the comment text for this table.
 		"""
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				comments
 			from
-				{ddprefix}_tab_comments
+				{cursor.ddprefix():q}_tab_comments
 			where
-				owner = nvl(:owner, user) and
-				table_name = :name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner = nvl({self.owner}, user) and
+				table_name = {self.name}
+		""")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
@@ -2026,7 +2228,7 @@ class TableComment(OwnedSchemaObject):
 		code = f"comment on table {self.getfullname()} is {code[5]}"
 		return code
 
-	def references(self, connection=None):
+	def references(self, connection=None, cache=None):
 		connection = self.getconnection(connection)
 		yield Table(self.name, self.owner, connection)
 
@@ -2039,19 +2241,17 @@ class ColumnComment(OwnedSchemaObject):
 
 	def exists(self, connection=None):
 		(connection, cursor) = self.getcursor(connection)
-		tcname = self.name.split(".")
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		(table_name, column_name) = self.name.split(".")
+		cursor.execute(t"""
 			select
 				comments
 			from
-				{ddprefix}_col_comments
+				{cursor.ddprefix():q}_col_comments
 			where
-				owner=nvl(:owner, user) and
-				table_name=:tname and
-				column_name=:cname
-		"""
-		cursor.execute(query, owner=self.owner, tname=tcname[0], cname=tcname[1])
+				owner=nvl({self.owner}, user) and
+				table_name={table_name} and
+				column_name={column_name}
+		""")
 		rec = cursor.fetchone()
 		return rec is not None
 
@@ -2060,19 +2260,17 @@ class ColumnComment(OwnedSchemaObject):
 		Return the comment text for this column.
 		"""
 		(connection, cursor) = self.getcursor(connection)
-		tcname = self.name.split(".")
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		(table_name, column_name) = self.name.split(".")
+		cursor.execute(t"""
 			select
 				comments
 			from
-				{ddprefix}_col_comments
+				{cursor.ddprefix():q}_col_comments
 			where
-				owner = nvl(:owner, user) and
-				table_name = :tname and
-				column_name = :cname
-		"""
-		cursor.execute(query, owner=self.owner, tname=tcname[0], cname=tcname[1])
+				owner = nvl({self.owner}, user) and
+				table_name = {table_name} and
+				column_name = {column_name}
+		""")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
@@ -2098,7 +2296,7 @@ class ColumnComment(OwnedSchemaObject):
 		code = f"comment on column {self.getfullname()} is {code[5]}"
 		return code
 
-	def references(self, connection=None):
+	def references(self, connection=None, cache=None):
 		connection = self.getconnection(connection)
 		yield Table(self.name.split(".")[0], self.owner, connection)
 
@@ -2111,35 +2309,31 @@ class Constraint(OwnedSchemaObject):
 
 	def exists(self, connection=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				1
 			from
-				{ddprefix}_constraints
+				{cursor.ddprefix():q}_constraints
 			where
-				constraint_type = :type and
-				constraint_name = :name and
-				owner = nvl(:owner, user)
-		"""
-		cursor.execute(query, type=self.constraint_type, name=self.name, owner=self.owner)
+				constraint_type = {self.constraint_type} and
+				constraint_name = {self.name} and
+				owner = nvl({self.owner}, user)
+		""")
 		rec = cursor.fetchone()
 		return rec is not None
 
 	def cdate(self, connection=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				sys_extract_utc(from_tz(cast(last_change as timestamp), dbtimezone))
 			from
-				{ddprefix}_constraints
+				{cursor.ddprefix():q}_constraints
 			where
-				constraint_type = :type and
-				constraint_name = :name and
-				owner = nvl(:owner, user)
-		"""
-		cursor.execute(query, type=self.constraint_type, name=self.name, owner=self.owner)
+				constraint_type = {self.constraint_type} and
+				constraint_name = {self.name} and
+				owner = nvl({self.owner}, user)
+		""")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
@@ -2147,18 +2341,16 @@ class Constraint(OwnedSchemaObject):
 
 	def udate(self, connection=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				sys_extract_utc(from_tz(cast(last_change as timestamp), dbtimezone))
 			from
-				{ddprefix}_constraints
+				{cursor.ddprefix():q}_constraints
 			where
-				constraint_type=:type and
-				constraint_name=:name and
-				owner=nvl(:owner, user)
-		"""
-		cursor.execute(query, type=self.constraint_type, name=self.name, owner=self.owner)
+				constraint_type={self.constraint_type} and
+				constraint_name={self.name} and
+				owner=nvl({self.owner}, user)
+		""")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
@@ -2166,18 +2358,16 @@ class Constraint(OwnedSchemaObject):
 
 	def _sql(self, connection, term, command):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				table_name
 			from
-				{ddprefix}_constraints
+				{cursor.ddprefix():q}_constraints
 			where
-				constraint_type = :type and
-				owner = nvl(:owner, user) and
-				constraint_name = :name
-		"""
-		cursor.execute(query, type=self.constraint_type, owner=self.owner, name=self.name)
+				constraint_type = {self.constraint_type} and
+				owner = nvl({self.owner}, user) and
+				constraint_name = {self.name}
+		""")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
@@ -2204,18 +2394,16 @@ class Constraint(OwnedSchemaObject):
 		Return whether this constraint is enabled.
 		"""
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				status
 			from
-				{ddprefix}_constraints
+				{cursor.ddprefix():q}_constraints
 			where
-				constraint_type = :type and
-				owner = nvl(:owner, user) and
-				constraint_name = :name
-		"""
-		cursor.execute(query, type=self.constraint_type, owner=self.owner, name=self.name)
+				constraint_type = {self.constraint_type} and
+				owner = nvl({self.owner}, user) and
+				constraint_name = {self.name}
+		""")
 		rec = cursor.fetchone()
 		return rec[0] == "ENABLED"
 
@@ -2224,7 +2412,7 @@ class Constraint(OwnedSchemaObject):
 		cursor = connection.cursor()
 		ddprefix = cursor.ddprefix()
 		if owner is None:
-			query = """
+			cursor.execute(t"""
 				select
 					null as owner,
 					constraint_name
@@ -2232,62 +2420,58 @@ class Constraint(OwnedSchemaObject):
 					user_constraints
 				where
 					generated = 'USER NAME' and
-					constraint_type = :type and
+					constraint_type = {cls.constraint_type} and
 					constraint_name not like 'BIN$%'
 				order by
 					constraint_name
-			"""
-			cursor.execute(query, type=cls.constraint_type)
+			""")
 		elif owner is ALL:
-			query = f"""
+			cursor.execute(t"""
 				select
 					decode(owner, user, null, owner) as owner,
 					constraint_name
 				from
-					{ddprefix}_constraints
+					{ddprefix:q}_constraints
 				where
 					generated = 'USER NAME' and
-					constraint_type = :type and
+					constraint_type = {cls.constraint_type} and
 					constraint_name not like 'BIN$%'
 				order by
 					owner,
 					constraint_name
-			"""
-			cursor.execute(query, type=cls.constraint_type)
+			""")
 		elif isinstance(owner, str):
-			query = f"""
+			cursor.execute(t"""
 				select
 					decode(owner, user, null, owner) as owner,
 					constraint_name
 				from
-					{ddprefix}_constraints
+					{ddprefix:q}_constraints
 				where
 					generated = 'USER NAME' and
-					constraint_type = :type and
+					constraint_type = {cls.constraint_type} and
 					constraint_name not like 'BIN$%' and
-					owner = :owner
+					owner = {owner}
 				order by
 					owner,
 					constraint_name
-			"""
-			cursor.execute(query, type=cls.constraint_type, owner=owner)
+			""")
 		else:
-			query = f"""
+			cursor.execute(t"""
 				select
 					decode(owner, user, null, owner) as owner,
 					constraint_name
 				from
-					{ddprefix}_constraints
+					{ddprefix:q}_constraints
 				where
 					generated = 'USER NAME' and
-					constraint_type = :type and
+					constraint_type = {cls.constraint_type} and
 					constraint_name not like 'BIN$%' and
-					owner in ({', '.join(sqlstr(o) for o in owner)})
+					owner in ({', '.join(sqlstr(o) for o in owner):q})
 				order by
 					owner,
 					constraint_name
-			"""
-			cursor.execute(query, type=cls.constraint_type)
+			""")
 		for rec in cursor:
 			yield (rec.constraint_name, rec.owner)
 
@@ -2296,24 +2480,25 @@ class Constraint(OwnedSchemaObject):
 		code = f"alter table {code[2]} add constraint {self.getfullname()} {code[6]}"
 		return code
 
-	def table(self, connection=None):
+	def table(self, connection=None, cache=None):
 		"""
 		Return the :class:`Table` ``self`` belongs to.
 		"""
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
-			select
-				table_name
-			from
-				{ddprefix}_constraints
-			where
-				constraint_type=:type and
-				owner=nvl(:owner, user) and
-				constraint_name=:name
-		"""
-		cursor.execute(query, type=self.constraint_type, owner=self.owner, name=self.name)
-		rec = cursor.fetchone()
+		if cache is not None:
+			rec = cache.constraints_by_constraint[(self.owner, self.name)]
+		else:
+			cursor.execute(t"""
+				select
+					table_name
+				from
+					{cursor.ddprefix():q}_constraints
+				where
+					constraint_type={self.constraint_type} and
+					owner=nvl({self.owner}, user) and
+					constraint_name={self.name}
+			""")
+			rec = cursor.fetchone()
 		return Table(rec.table_name, self.owner, connection)
 
 
@@ -2330,7 +2515,7 @@ class PrimaryKey(Constraint):
 		"""
 		(connection, cursor) = self.getcursor(connection)
 		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				decode(owner, user, null, owner) as owner,
 				constraint_name,
@@ -2338,36 +2523,34 @@ class PrimaryKey(Constraint):
 				r_owner,
 				r_constraint_name
 			from
-				{ddprefix}_constraints
+				{ddprefix:q}_constraints
 			where
 				constraint_type = 'P' and
-				owner = nvl(:owner, user) and
-				constraint_name = :name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner = nvl({self.owner}, user) and
+				constraint_name = {self.name}
+		""")
 		rec2 = cursor.fetchone()
 		if rec2 is None:
 			raise SQLObjectNotFoundError(self)
 		tablename = getfullname(rec2.table_name, rec2.owner)
-		query = f"""
+		cursor.execute(t"""
 			select
 				column_name
 			from
-				{ddprefix}_cons_columns
+				{ddprefix:q}_cons_columns
 			where
-				owner=nvl(:owner, user) and
-				constraint_name=:name
+				owner=nvl({self.owner}, user) and
+				constraint_name={self.name}
 			order by
 				position
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+		""")
 		for rec in cursor:
 			yield Column(f"{tablename}.{rec.column_name}", self.owner, connection)
 
 	def createsql(self, connection=None, term=True):
 		(connection, cursor) = self.getcursor(connection)
 		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				decode(owner, user, null, owner) as owner,
 				constraint_name,
@@ -2375,28 +2558,26 @@ class PrimaryKey(Constraint):
 				r_owner,
 				r_constraint_name
 			from
-				{ddprefix}_constraints
+				{ddprefix:q}_constraints
 			where
 				constraint_type = 'P' and
-				owner = nvl(:owner, user) and
-				constraint_name = :name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner = nvl({self.owner}, user) and
+				constraint_name = {self.name}
+		""")
 		rec2 = cursor.fetchone()
 		if rec2 is None:
 			raise SQLObjectNotFoundError(self)
-		query = f"""
+		cursor.execute(t"""
 			select
 				column_name
 			from
-				{ddprefix}_cons_columns
+				{ddprefix:q}_cons_columns
 			where
-				owner=nvl(:owner, user) and
-				constraint_name=:name
+				owner=nvl({self.owner}, user) and
+				constraint_name={self.name}
 			order by
 				position
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+		""")
 		tablename = getfullname(rec2.table_name, rec2.owner)
 		pkname = getfullname(self.name, None)
 		fields = ", ".join(r.column_name for r in cursor)
@@ -2407,26 +2588,28 @@ class PrimaryKey(Constraint):
 			code += "\n"
 		return code
 
-	def referencedby(self, connection=None):
+	def referencedby(self, connection=None, cache=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
-			select
-				decode(owner, user, null, owner) as owner,
-				constraint_name
-			from
-				{ddprefix}_constraints
-			where
-				constraint_type='R' and
-				r_owner=nvl(:owner, user) and
-				r_constraint_name=:name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
-		for rec in cursor.fetchall():
+		if cache is not None:
+			recs = [r for r in cache.constraints_by_referenced_constraint[(self.owner, self.name)] if r.constraint_type == "R"]
+		else:
+			cursor.execute(t"""
+				select
+					decode(owner, user, null, owner) as owner,
+					constraint_name
+				from
+					{cursor.ddprefix():q}_constraints
+				where
+					constraint_type='R' and
+					r_owner=nvl({self.owner}, user) and
+					r_constraint_name={self.name}
+			""")
+			recs = cursor.fetchall()
+		for rec in recs:
 			yield ForeignKey(rec.constraint_name, rec.owner, connection)
 		# Normally there is an index for this primary key, but we ignore it, as for the purpose of :mod:`orasql` this index doesn't exist
 
-	def references(self, connection=None):
+	def references(self, connection=None, cache=None):
 		yield self.table(connection)
 
 
@@ -2441,48 +2624,45 @@ class ForeignKey(Constraint):
 		(connection, cursor) = self.getcursor(connection)
 		# Add constraint_type to the query, so we don't pick up another constraint by accident
 		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				decode(r_owner, user, null, r_owner) as r_owner,
 				r_constraint_name,
 				table_name
 			from
-				{ddprefix}_constraints
+				{ddprefix:q}_constraints
 			where
 				constraint_type = 'R' and
-				owner = nvl(:owner, user) and
-				constraint_name = :name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner = nvl({self.owner}, user) and
+				constraint_name = {self.name}
+		""")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
-		query = f"""
+		cursor.execute(t"""
 			select
 				column_name
 			from
-				{ddprefix}_cons_columns
+				{ddprefix:q}_cons_columns
 			where
-				owner=nvl(:owner, user) and
-				constraint_name=:name
+				owner=nvl({self.owner}, user) and
+				constraint_name={self.name}
 			order by
 				position
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+		""")
 		fields1 = ", ".join(r.column_name for r in cursor)
-		query = f"""
+		cursor.execute(t"""
 			select
 				table_name,
 				column_name
 			from
-				{ddprefix}_cons_columns
+				{ddprefix:q}_cons_columns
 			where
-				owner=nvl(:owner, user) and
-				constraint_name=:name
+				owner=nvl({rec.r_owner}, user) and
+				constraint_name={rec.r_constraint_name}
 			order by
 				position
-		"""
-		cursor.execute(query, owner=rec.r_owner, name=rec.r_constraint_name)
+		""")
 		fields2 = ", ".join(f"{getfullname(r.table_name, rec.r_owner)}({r.column_name})" for r in cursor)
 		tablename = getfullname(rec.table_name, self.owner)
 		fkname = getfullname(self.name, None)
@@ -2493,15 +2673,15 @@ class ForeignKey(Constraint):
 			code += "\n"
 		return code
 
-	def referencedby(self, connection=None):
+	def referencedby(self, connection=None, cache=None):
 		# Shortcut: Nobody references a foreign key
 		yield from ()
 
-	def references(self, connection=None):
-		yield self.table(connection)
-		yield self.refconstraint(connection)
+	def references(self, connection=None, cache=None):
+		yield self.table(connection, cache=cache)
+		yield self.refconstraint(connection, cache=cache)
 
-	def refconstraint(self, connection=None):
+	def refconstraint(self, connection=None, cache=None):
 		"""
 		Return the constraint referenced by ``self``.
 
@@ -2509,47 +2689,48 @@ class ForeignKey(Constraint):
 		:class:`UniqueConstraint`.
 		"""
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
-			select
-				c2.constraint_type,
-				decode(c1.r_owner, user, null, c1.r_owner) as r_owner,
-				c1.r_constraint_name
-			from
-				{ddprefix}_constraints c1,
-				{ddprefix}_constraints c2
-			where
-				c1.constraint_type = 'R' and
-				c1.owner = nvl(:owner, user) and
-				c1.constraint_name = :name and
-				c1.r_owner = c2.owner and
-				c1.r_constraint_name = c2.constraint_name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
-		rec = cursor.fetchone()
+		if cache is not None:
+			rec = cache.constraints_by_constraint[(self.owner, self.name)]
+			rec = cache.constraints_by_constraint[(rec.r_owner, rec.r_constraint_name)]
+		else:
+			ddprefix = cursor.ddprefix()
+			cursor.execute(t"""
+				select
+					c2.constraint_type,
+					decode(c1.r_owner, user, null, c1.r_owner) as owner,
+					c2.constraint_name
+				from
+					{ddprefix:q}_constraints c1,
+					{ddprefix:q}_constraints c2
+				where
+					c1.constraint_type = 'R' and
+					c1.owner = nvl({self.owner}, user) and
+					c1.constraint_name = {self.name} and
+					c1.r_owner = c2.owner and
+					c1.r_constraint_name = c2.constraint_name
+			""")
+			rec = cursor.fetchone()
 		types = {"P": PrimaryKey, "U": UniqueConstraint}
-		return types[rec.constraint_type](rec.r_constraint_name, rec.r_owner, connection)
+		return types[rec.constraint_type](rec.constraint_name, rec.owner, connection)
 
 	def columns(self, connection=None):
 		"""
 		Return an iterator over the columns this foreign key consists of.
 		"""
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				decode(owner, user, null, owner) as owner,
 				table_name,
 				column_name
 			from
-				{ddprefix}_cons_columns
+				{cursor.ddprefix():q}_cons_columns
 			where
-				constraint_name=:name and
-				owner=nvl(:owner, user)
+				constraint_name={self.name} and
+				owner=nvl({self.owner}, user)
 			order by
 				position
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+		""")
 		for r in cursor:
 			yield Column(f"{r.table_name}.{r.column_name}", r.owner, connection)
 
@@ -2564,35 +2745,32 @@ class UniqueConstraint(Constraint):
 	def createsql(self, connection=None, term=True):
 		(connection, cursor) = self.getcursor(connection)
 		# Add constraint_type to the query, so we don't pick up another constraint by accident
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				table_name
 			from
-				{ddprefix}_constraints
+				{cursor.ddprefix():q}_constraints
 			where
 				constraint_type='U' and
-				owner=nvl(:owner, user) and
-				constraint_name=:name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner=nvl({self.owner}, user) and
+				constraint_name={self.name}
+		""")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
 		tablename = getfullname(rec.table_name, self.owner)
 		uniquename = getfullname(self.name, None)
-		query = """
+		cursor.execute(t"""
 			select
 				column_name
 			from
 				all_cons_columns
 			where
-				owner = nvl(:owner, user) and
-				constraint_name = :name
+				owner = nvl({self.owner}, user) and
+				constraint_name = {self.name}
 			order by
 				position
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+		""")
 		fields = ", ".join(r.column_name for r in cursor)
 		code = f"alter table {tablename} add constraint {uniquename} unique({fields})"
 		if term:
@@ -2601,42 +2779,46 @@ class UniqueConstraint(Constraint):
 			code += "\n"
 		return code
 
-	def referencedby(self, connection=None):
+	def referencedby(self, connection=None, cache=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
-			select
-				decode(owner, user, null, owner) as owner,
-				constraint_name
-			from
-				{ddprefix}_constraints
-			where
-				constraint_type = 'R' and
-				r_owner = nvl(:owner, user) and
-				r_constraint_name = :name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
-		for rec in cursor.fetchall():
+		if cache is not None:
+			recs = [r for r in cache.constraints_by_referenced_constraint[(self.owner, self.name)] if r.constraint_type == "R"]
+		else:
+			cursor.execute(t"""
+				select
+					decode(owner, user, null, owner) as owner,
+					constraint_name
+				from
+					{cursor.ddprefix():q}_constraints
+				where
+					constraint_type = 'R' and
+					r_owner = nvl({self.owner}, user) and
+					r_constraint_name = {self.name}
+			""")
+			recs = cursor.fetchall()
+		for rec in recs:
 			yield ForeignKey(rec.constraint_name, rec.owner, connection)
 
 		# Normally there is an index for this constraint, but we ignore it, as for the purpose of :mod:`orasql` this index doesn't exist
 
-	def references(self, connection=None):
+	def references(self, connection=None, cache=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
-			select
-				decode(owner, user, null, owner) as owner,
-				table_name
-			from
-				{ddprefix}_constraints
-			where
-				constraint_type = 'U' and
-				owner = nvl(:owner, user) and
-				constraint_name = :name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
-		for rec in cursor.fetchall():
+		if cache is not None:
+			recs = [cache.constraints_by_constraint[(self.owner, self.name)]]
+		else:
+			cursor.execute(t"""
+				select
+					decode(owner, user, null, owner) as owner,
+					table_name
+				from
+					{cursor.ddprefix():q}_constraints
+				where
+					constraint_type = 'U' and
+					owner = nvl({self.owner}, user) and
+					constraint_name = {self.name}
+			""")
+			recs = cursor.fetchall()
+		for rec in recs:
 			yield Table(rec.table_name, rec.owner, connection)
 
 
@@ -2650,19 +2832,17 @@ class CheckConstraint(Constraint):
 	def createsql(self, connection=None, term=True):
 		(connection, cursor) = self.getcursor(connection)
 		# Add constraint_type to the query, so we don't pick up another constraint by accident
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				table_name,
 				search_condition
 			from
-				{ddprefix}_constraints
+				{cursor.ddprefix():q}_constraints
 			where
 				constraint_type = 'C' and
-				owner = nvl(:owner, user) and
-				constraint_name = :name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner = nvl({self.owner}, user) and
+				constraint_name = {self.name}
+		""")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
@@ -2675,26 +2855,28 @@ class CheckConstraint(Constraint):
 			code += "\n"
 		return code
 
-	def referencedby(self, connection=None):
+	def referencedby(self, connection=None, cache=None):
 		# Shortcut: Nobody references a check constraint
 		yield from ()
 
-	def references(self, connection=None):
+	def references(self, connection=None, cache=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
-			select
-				decode(owner, user, null, owner) as owner,
-				table_name
-			from
-				{ddprefix}_constraints
-			where
-				constraint_type = 'C' and
-				owner = nvl(:owner, user) and
-				constraint_name = :name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
-		for rec in cursor.fetchall():
+		if cache is not None:
+			recs = [cache.constraints_by_constraint[(self.owner, self.name)]]
+		else:
+			cursor.execute(t"""
+				select
+					decode(owner, user, null, owner) as owner,
+					table_name
+				from
+					{cursor.ddprefix():q}_constraints
+				where
+					constraint_type = 'C' and
+					owner = nvl({self.owner}, user) and
+					constraint_name = {self.name}
+			""")
+			recs = cursor.fetchall()
+		for rec in recs:
 			yield Table(rec.table_name, rec.owner, connection)
 
 
@@ -2708,17 +2890,15 @@ class Index(MixinNormalDates, OwnedSchemaObject):
 		(connection, cursor) = self.getcursor(connection)
 		if self.isconstraint(connection):
 			return False
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				1
 			from
-				{ddprefix}_indexes
+				{cursor.ddprefix():q}_indexes
 			where
-				owner = nvl(:owner, user) and
-				index_name = :name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner = nvl({self.owner}, user) and
+				index_name = {self.name}
+		""")
 		rec = cursor.fetchone()
 		return rec is not None
 
@@ -2727,7 +2907,7 @@ class Index(MixinNormalDates, OwnedSchemaObject):
 		if self.isconstraint(connection):
 			return ""
 		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				index_name,
 				table_name,
@@ -2738,12 +2918,11 @@ class Index(MixinNormalDates, OwnedSchemaObject):
 				ityp_name,
 				parameters
 			from
-				{ddprefix}_indexes
+				{ddprefix:q}_indexes
 			where
-				owner = nvl(:owner, user) and
-				index_name = :name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner = nvl({self.owner}, user) and
+				index_name = {self.name}
+		""")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
@@ -2751,23 +2930,22 @@ class Index(MixinNormalDates, OwnedSchemaObject):
 		indexname = self.getfullname()
 		unique = " unique" if rec.uniqueness == "UNIQUE" else ""
 		logging = " nologging" if rec.logging=="NO" else ""
-		query = f"""
+		cursor.execute(t"""
 			select
 				aie.column_expression,
 				aic.column_name
 			from
-				{ddprefix}_ind_columns aic,
-				{ddprefix}_ind_expressions aie
+				{ddprefix:q}_ind_columns aic,
+				{ddprefix:q}_ind_expressions aie
 			where
 				aic.index_owner = aie.index_owner(+) and
 				aic.index_name = aie.index_name(+) and
 				aic.column_position = aie.column_position(+) and
-				aic.index_owner = nvl(:owner, user) and
-				aic.index_name = :name
+				aic.index_owner = nvl({self.owner}, user) and
+				aic.index_name = {self.name}
 			order by
 				aic.column_position
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+		""")
 		fields = ", ".join(r.column_expression or r.column_name for r in cursor)
 		code = f"create{unique} index {indexname} on {tablename} ({fields}){logging}"
 		if rec.index_type == "DOMAIN":
@@ -2869,7 +3047,7 @@ class Index(MixinNormalDates, OwnedSchemaObject):
 			"""
 			cursor.execute(query)
 		elif isinstance(owner, str):
-			query = f"""
+			cursor.execute(t"""
 				select
 					decode(owner, user, null, owner) as owner,
 					index_name
@@ -2879,27 +3057,26 @@ class Index(MixinNormalDates, OwnedSchemaObject):
 							owner,
 							index_name
 						from
-							{ddprefix}_indexes
+							{ddprefix:q}_indexes
 						where
 							index_type not in ('LOB', 'IOT - TOP') and
-							owner = :owner
+							owner = {owner}
 						minus
 						select
 							index_owner,
 							index_name
 						from
-							{ddprefix}_constraints
+							{ddprefix:q}_constraints
 						where
 							constraint_type in ('U', 'P') and
-							index_owner = :owner
+							index_owner = {owner}
 					)
 				where
 					index_name not like 'BIN$%'
 				order by
 					owner,
 					index_name
-			"""
-			cursor.execute(query, owner=owner)
+			""")
 		else:
 			query = f"""
 				select
@@ -2950,18 +3127,16 @@ class Index(MixinNormalDates, OwnedSchemaObject):
 		otherwise return :const:`None`.
 		"""
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				constraint_type
 			from
-				{ddprefix}_constraints
+				{cursor.ddprefix():q}_constraints
 			where
-				owner = nvl(:owner, user) and
-				constraint_name = :name and
+				owner = nvl({self.owner}, user) and
+				constraint_name = {self.name} and
 				constraint_type in ('U', 'P')
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+		""")
 		rec = cursor.fetchone()
 		if rec is not None:
 			rec = {"U": UniqueConstraint, "P": PrimaryKey}[rec.constraint_type](self.name, self.owner, connection)
@@ -2973,25 +3148,26 @@ class Index(MixinNormalDates, OwnedSchemaObject):
 		"""
 		return self.constraint(connection) is not None
 
-	def references(self, connection=None):
+	def references(self, connection=None, cache=None):
 		constraint = self.constraint(connection)
 		# if self is generated by a constraint (i.e. ``constraint`` is not :const:`None`), we ignore all dependencies (such an index is never produced be :meth:`objects`)
 		if constraint is None:
-			(connection, cursor) = self.getcursor(connection)
-			ddprefix = cursor.ddprefix()
-			# If this is a domain index, reference the preferences defined there
-			query = f"""
-				select
-					index_type,
-					parameters
-				from
-					{ddprefix}_indexes
-				where
-					owner = nvl(:owner, user) and
-					index_name = :name
-			"""
-			cursor.execute(query, owner=self.owner, name=self.name)
-			rec = cursor.fetchone()
+			if cache is not None:
+				rec = cache.indexes[self.owner, self.name]
+			else:
+				(connection, cursor) = self.getcursor(connection)
+				# If this is a domain index, reference the preferences defined there
+				cursor.execute(t"""
+					select
+						index_type,
+						parameters
+					from
+						{cursor.ddprefix():q}_indexes
+					where
+						owner = nvl({self.owner}, user) and
+						index_name = {self.name}
+				""")
+				rec = cursor.fetchone()
 			if rec.index_type == "DOMAIN":
 				parameters = re.split('\\b(datastore|memory|lexer|stoplist|wordlist)\\b', rec.parameters, flags=re.IGNORECASE)
 				foundparameter = None
@@ -3007,25 +3183,23 @@ class Index(MixinNormalDates, OwnedSchemaObject):
 					elif parameter.lower() in ("datastore", "lexer", "stoplist", "wordlist"):
 						foundparameter = parameter
 
-			yield from super().references(connection)
+			yield from super().references(connection, cache)
 
 	def table(self, connection=None):
 		"""
 		Return the :class:`Table` ``self`` belongs to.
 		"""
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				table_name,
 				decode(table_owner, user, null, table_owner) as table_owner
 			from
-				{ddprefix}_indexes
+				{cursor.ddprefix():q}_indexes
 			where
-				owner=nvl(:owner, user) and
-				index_name=:name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner=nvl({self.owner}, user) and
+				index_name={self.name}
+		""")
 		rec = cursor.fetchone()
 		return Table(rec.table_name, rec.table_owner, connection)
 
@@ -3036,23 +3210,22 @@ class Index(MixinNormalDates, OwnedSchemaObject):
 		(connection, cursor) = self.getcursor(connection)
 		table = self.table(connection)
 		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				aie.column_expression,
 				aic.column_name
 			from
-				{ddprefix}_ind_columns aic,
-				{ddprefix}_ind_expressions aie
+				{ddprefix:q}_ind_columns aic,
+				{ddprefix:q}_ind_expressions aie
 			where
 				aic.index_owner = aie.index_owner(+) and
 				aic.index_name = aie.index_name(+) and
 				aic.column_position = aie.column_position(+) and
-				aic.index_owner = nvl(:owner, user) and
-				aic.index_name = :name
+				aic.index_owner = nvl({self.owner}, user) and
+				aic.index_name = {self.name}
 			order by
 				aic.column_position
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+		""")
 
 		for rec in cursor:
 			if rec.column_expression is not None:
@@ -3068,35 +3241,31 @@ class Synonym(OwnedSchemaObject):
 
 	def exists(self, connection=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				1
 			from
-				{ddprefix}_synonyms
+				{cursor.ddprefix():q}_synonyms
 			where
-				owner=nvl(:owner, user) and
-				synonym_name=:name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner=nvl({self.owner}, user) and
+				synonym_name={self.name}
+		""")
 		rec = cursor.fetchone()
 		return rec is not None
 
 	def createsql(self, connection=None, term=True):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				decode(table_owner, user, null, table_owner) as table_owner,
 				table_name,
 				db_link
 			from
-				{ddprefix}_synonyms
+				{cursor.ddprefix():q}_synonyms
 			where
-				owner = nvl(:owner, user) and
-				synonym_name = :name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner = nvl({self.owner}, user) and
+				synonym_name = {self.name}
+		""")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
@@ -3146,19 +3315,17 @@ class Synonym(OwnedSchemaObject):
 		Return the object for which ``self`` is a synonym.
 		"""
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				table_owner,
 				table_name,
 				db_link
 			from
-				{ddprefix}_synonyms
+				{cursor.ddprefix():q}_synonyms
 			where
-				owner=nvl(:owner, user) and
-				synonym_name=:name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner=nvl({self.owner}, user) and
+				synonym_name={self.name}
+		""")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
@@ -3199,7 +3366,7 @@ class Synonym(OwnedSchemaObject):
 			where_sql.append("table_owner = :table_owner")
 			params["table_owner"] = object_owner
 		else:
-				where_sql.append(f"table_owner in ({', '.join(sqlstr(o) for o in object_owner)})")
+			where_sql.append(f"table_owner in ({', '.join(sqlstr(o) for o in object_owner)})")
 		query = f"select {owner_sql}, synonym_name from {view_sql}"
 		if where_sql:
 			query += f" where {' and '.join(where_sql)}"
@@ -3229,33 +3396,29 @@ class View(MixinNormalDates, OwnedSchemaObject):
 
 	def exists(self, connection=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				1
 			from
-				{ddprefix}_views
+				{cursor.ddprefix():q}_views
 			where
-				owner=nvl(:owner, user) and
-				view_name=:name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner=nvl({self.owner}, user) and
+				view_name={self.name}
+		""")
 		rec = cursor.fetchone()
 		return rec is not None
 
 	def createsql(self, connection=None, term=True):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				text
 			from
-				{ddprefix}_views
+				{cursor.ddprefix():q}_views
 			where
-				owner=nvl(:owner, user) and
-				view_name=:name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner=nvl({self.owner}, user) and
+				view_name={self.name}
+		""")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
@@ -3295,33 +3458,29 @@ class MaterializedView(View):
 
 	def exists(self, connection=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				1
 			from
-				{ddprefix}_mviews
+				{cursor.ddprefix():q}_mviews
 			where
-				owner=nvl(:owner, user) and
-				mview_name=:name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner=nvl({self.owner}, user) and
+				mview_name={self.name}
+		""")
 		rec = cursor.fetchone()
 		return rec is not None
 
 	def createsql(self, connection=None, term=True):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				*
 			from
-				{ddprefix}_mviews
+				{cursor.ddprefix():q}_mviews
 			where
-				owner = nvl(:owner, user) and
-				mview_name = :name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner = nvl({self.owner}, user) and
+				mview_name = {self.name}
+		""")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
@@ -3346,13 +3505,13 @@ class MaterializedView(View):
 		code = f"create materialized view {self.getfullname()} {code[4]}"
 		return code
 
-	def references(self, connection=None):
+	def references(self, connection=None, cache=None):
 		# skip the table
-		for obj in super().references(connection):
+		for obj in super().references(connection, cache):
 			if not isinstance(obj, Table) or obj.name != self.name or obj.owner != self.owner:
 				yield obj
 
-	def referencedby(self, connection=None):
+	def referencedby(self, connection=None, cache=None):
 		connection = self.getconnection(connection)
 		yield Table(self.name, self.owner, connection)
 
@@ -3365,33 +3524,29 @@ class Library(OwnedSchemaObject):
 
 	def exists(self, connection=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				file_spec
 			from
-				{ddprefix}_libraries
+				{cursor.ddprefix():q}_libraries
 			where
-				owner = nvl(:owner, user) and
-				library_name = :name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner = nvl({self.owner}, user) and
+				library_name = {self.name}
+		""")
 		rec = cursor.fetchone()
 		return rec is not None
 
 	def createsql(self, connection=None, term=True):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				file_spec
 			from
-				{ddprefix}_libraries
+				{cursor.ddprefix():q}_libraries
 			where
-				owner=nvl(:owner, user) and
-				library_name=:name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner=nvl({self.owner}, user) and
+				library_name={self.name}
+		""")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
@@ -3458,69 +3613,65 @@ class Callable(MixinNormalDates, MixinCodeSQL, OwnedSchemaObject):
 			ddprefix = cursor.ddprefix()
 			if "." in self.name:
 				(package_name, procedure_name) = self.name.split(".")
-				query = f"""
+				cursor.execute(t"""
 					select
 						object_name
 					from
-						{ddprefix}_procedures
+						{ddprefix:q}_procedures
 					where
-						owner = nvl(:owner, user) and
-						object_name = :package_name and
-						procedure_name = :procedure_name
-				"""
-				cursor.execute(query, owner=self.owner, package_name=package_name, procedure_name=procedure_name)
+						owner = nvl({self.owner}, user) and
+						object_name = {package_name} and
+						procedure_name = {procedure_name}
+				""")
 			else:
 				package_name = None
 				procedure_name = self.name
-				query = f"""
+				cursor.execute(t"""
 					select
 						object_name
 					from
-						{ddprefix}_procedures
+						{ddprefix:q}_procedures
 					where
-						owner = nvl(:owner, user) and
-						object_name = :name and
+						owner = nvl({self.owner}, user) and
+						object_name = {procedure_name} and
 						procedure_name is null
-				"""
-				cursor.execute(query, owner=self.owner, name=procedure_name)
+				""")
 			if cursor.fetchone() is None:
 				raise SQLObjectNotFoundError(self)
 			self._argsbypos = []
 			self._argsbyname = {}
 			if package_name is not None:
-				query = f"""
+				cursor.execute(t"""
 					select
 						lower(argument_name) as name,
 						lower(in_out) as in_out,
 						lower(data_type) as datatype
 					from
-						{ddprefix}_arguments
+						{ddprefix:q}_arguments
 					where
-						owner = nvl(:owner, user) and
-						package_name = :package_name and
-						object_name = :procedure_name and
+						owner = nvl({self.owner}, user) and
+						package_name = {package_name} and
+						object_name = {procedure_name} and
 						data_level = 0
 					order by
 						sequence
-				"""
-				cursor.execute(query, owner=self.owner, package_name=package_name, procedure_name=procedure_name)
+				""")
 			else:
-				query = f"""
+				cursor.execute(t"""
 					select
 						lower(argument_name) as name,
 						lower(in_out) as in_out,
 						lower(data_type) as datatype
 					from
-						{ddprefix}_arguments
+						{ddprefix:q}_arguments
 					where
-						owner = nvl(:owner, user) and
+						owner = nvl({self.owner}, user) and
 						package_name is null and
-						object_name = :procedure_name and
+						object_name = {procedure_name} and
 						data_level = 0
 					order by
 						sequence
-				"""
-				cursor.execute(query, owner=self.owner, procedure_name=procedure_name)
+				""")
 			i = 0 # argument position (skip return value)
 			for record in cursor:
 				arginfo = Argument(record.name, i, record.datatype, "in" in record.in_out, "out" in record.in_out)
@@ -3563,14 +3714,23 @@ class Callable(MixinNormalDates, MixinCodeSQL, OwnedSchemaObject):
 		try:
 			if arg is None:
 				t = self._ora2cx[arginfo.datatype]
+			elif isinstance(arg, Object):
+				t = arg.type
 			else:
-				t = arg.type if isinstance(arg, Object) else type(arg)
+				for base in (str, bytes, bool, int, float, datetime.date, datetime.datetime):
+					if isinstance(arg, base):
+						t = base
+						break
+				else:
+					t = type(arg)
 		except KeyError:
 			raise TypeError(f"can't handle parameter {arginfo.name} of type {arginfo.datatype} with value {arg!r} in {self!r}")
 		if isinstance(arg, bytes): # ``bytes`` is treated as binary data, always wrap it in a ``BLOB``
 			t = DB_TYPE_BLOB
+			arg = cursor.connection.createlob(t, arg)
 		elif isinstance(arg, str) and len(arg) >= 2000:
 			t = DB_TYPE_CLOB
+			arg = cursor.connection.createlob(t, arg)
 		var = cursor.var(t)
 		var.setvalue(0, arg)
 		return var
@@ -3731,37 +3891,33 @@ class JavaSource(MixinNormalDates, OwnedSchemaObject):
 
 	def exists(self, connection=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				1
 			from
-				{ddprefix}_source
+				{cursor.ddprefix():q}_source
 			where
 				type = 'JAVA SOURCE' and
-				owner = nvl(:owner, user) and
-				name = :name
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+				owner = nvl({self.owner}, user) and
+				name = {self.name}
+		""")
 		rec = cursor.fetchone()
 		return rec is not None
 
 	def createsql(self, connection=None, term=True):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				text
 			from
-				{ddprefix}_source
+				{cursor.ddprefix():q}_source
 			where
 				type = 'JAVA SOURCE' and
-				owner = nvl(:owner, user) and
-				name = :name
+				owner = nvl({self.owner}, user) and
+				name = {self.name}
 			order by
 				line
-		"""
-		cursor.execute(query, owner=self.owner, name=self.name)
+		""")
 		code = "\n".join((rec.text or "").rstrip() for rec in cursor)
 		code = code.strip()
 
@@ -3919,8 +4075,7 @@ class Privilege:
 				"""
 			cursor.execute(query)
 		elif isinstance(owner, str):
-			ddprefix = cursor.ddprefix()
-			query = """
+			cursor.execute(t"""
 				select
 					decode(table_schema, user, null, table_schema) as owner,
 					privilege,
@@ -3928,15 +4083,14 @@ class Privilege:
 					decode(grantor, user, null, grantor) as grantor,
 					grantee
 				from
-					{ddprefix}_tab_privs
+					{cursor.ddprefix():q}_tab_privs
 				where
-					table_schema = :owner
+					table_schema = {owner}
 				order by
 					table_schema,
 					table_name,
 					privilege
-			"""
-			cursor.execute(query, owner=owner)
+			""")
 		else:
 			ddprefix = cursor.ddprefix()
 			# The column names in ``ALL_TAB_PRIVS`` and ``DBA_TAB_PRIVS`` are different, so we have to use two different queries
@@ -4022,39 +4176,36 @@ class Column(OwnedSchemaObject):
 	def exists(self, connection=None):
 		(connection, cursor) = self.getcursor(connection)
 		name = self.name.split(".")
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				1
 			from
-				{ddprefix}_tab_columns
+				{cursor.ddprefix():q}_tab_columns
 			where
-				owner = nvl(:owner, user) and
-				table_name = :table_name and
-				column_name = :column_name
-		"""
-		cursor.execute(query, owner=self.owner, table_name=name[0], column_name=name[1])
+				owner = nvl({self.owner}, user) and
+				table_name = {name[0]} and
+				column_name = {name[1]}
+		""")
 		rec = cursor.fetchone()
 		return rec is not None
 
 	def _getcolumnrecord(self, cursor):
-		name = self.name.split(".")
+		(table_name, column_name) = self.name.split(".")
 		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				*
 			from
-				{ddprefix}_tab_columns c,
-				{ddprefix}_lobs l
+				{ddprefix:q}_tab_columns c,
+				{ddprefix:q}_lobs l
 			where
-				c.owner = nvl(:owner, user) and
-				c.table_name = :table_name and
-				c.column_name = :column_name and
+				c.owner = nvl({self.owner}, user) and
+				c.table_name = {table_name} and
+				c.column_name = {column_name} and
 				c.owner = l.owner(+) and
 				c.table_name = l.table_name(+) and
 				c.column_name = l.column_name(+)
-		"""
-		cursor.execute(query, owner=self.owner, table_name=name[0], column_name=name[1])
+		""")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
@@ -4161,7 +4312,7 @@ class Column(OwnedSchemaObject):
 		# The column modification date is the table modification date
 		return self.table().udate(connection)
 
-	def references(self, connection=None):
+	def references(self, connection=None, cache=None):
 		connection = self.getconnection(connection)
 		name = self.name.split(".")
 		yield Table(name[0], self.owner, connection)
@@ -4207,20 +4358,18 @@ class Column(OwnedSchemaObject):
 		"""
 		The comment for this column.
 		"""
-		name = self.name.split(".")
+		(table_name, column_name) = self.name.split(".")
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"""
+		cursor.execute(t"""
 			select
 				comments
 			from
-				{ddprefix}_col_comments
+				{cursor.ddprefix():q}_col_comments
 			where
-				owner = nvl(:owner, user) and
-				table_name = :table_name and
-				column_name = :column_name
-		"""
-		cursor.execute(query, owner=self.owner, table_name=name[0], column_name=name[1])
+				owner = nvl({self.owner}, user) and
+				table_name = {table_name} and
+				column_name = {column_name}
+		""")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
@@ -4240,9 +4389,7 @@ class User(SchemaObject):
 
 	def exists(self, connection=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"select 1 from {ddprefix}_users where username = :username"
-		cursor.execute(query, username=self.name)
+		cursor.execute(t"select 1 from {cursor.ddprefix():q}_users where username = {self.name}")
 		rec = cursor.fetchone()
 		return rec is not None
 
@@ -4275,22 +4422,20 @@ class Preference(OwnedSchemaObject):
 
 	def exists(self, connection=None):
 		(connection, cursor) = self.getcursor(connection)
-		query = "select 1 from ctx_preferences where pre_owner = nvl(:owner, user) and pre_name = :name"
-		cursor.execute(query, owner=self.owner, name=self.name)
+		cursor.execute(t"select 1 from ctx_preferences where pre_owner = nvl({self.owner}, user) and pre_name = {self.name}")
 		rec = cursor.fetchone()
 		return rec is not None
 
 	def createsql(self, connection=None, term=True):
 		(connection, cursor) = self.getcursor(connection)
-		query = "select pre_object from ctx_preferences where pre_owner = nvl(:owner, user) and pre_name = :name"
-		cursor.execute(query, owner=self.owner, name=self.name)
+		cursor.execute(t"select pre_object from ctx_preferences where pre_owner = nvl({self.owner}, user) and pre_name = {self.name}")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
 		name = self.getfullname()
 		code = ["begin\n"]
 		code.append(f"\tctx_ddl.create_preference({sqlliteral(name)}, {sqlliteral(rec.pre_object)});\n")
-		cursor.execute("select prv_attribute, prv_value from ctx_preference_values where prv_owner=nvl(:owner, user) and prv_preference=:name", owner=self.owner, name=self.name)
+		cursor.execute(t"select prv_attribute, prv_value from ctx_preference_values where prv_owner=nvl({self.owner}, user) and prv_preference={self.name}")
 		for rec in cursor:
 			code.append(f"\tctx_ddl.set_attribute({sqlliteral(name)}, {sqlliteral(rec.prv_attribute)}, {sqlliteral(rec.prv_value)});\n")
 		code.append("end;\n")
@@ -4323,8 +4468,7 @@ class Preference(OwnedSchemaObject):
 				query = "select pre_owner as owner, pre_name from ctx_preferences order by pre_owner, pre_name"
 				cursor.execute(query)
 			elif isinstance(owner, str):
-				query = "select decode(pre_owner, user, null, pre_owner) as owner, pre_name from ctx_preferences where pre_owner = :owner order by pre_name"
-				cursor.execute(query, owner=owner)
+				cursor.execute(t"select decode(pre_owner, user, null, pre_owner) as owner, pre_name from ctx_preferences where pre_owner = {owner} order by pre_name")
 			else:
 				query = f"select pre_owner as owner, pre_name from ctx_preferences where pre_owner in ({', '.join(sqlstr(o) for o in owner)}) order by pre_owner, pre_name"
 				cursor.execute(query)
@@ -4354,17 +4498,13 @@ class JobClass(SchemaObject):
 
 	def exists(self, connection=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"select 1 from {ddprefix}_scheduler_job_classes where job_class_name = :name"
-		cursor.execute(query, name=self.name)
+		cursor.execute(t"select 1 from {cursor.ddprefix():q}_scheduler_job_classes where job_class_name = {self.name}")
 		rec = cursor.fetchone()
 		return rec is not None
 
 	def createsql(self, connection=None, term=True):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"select * from {ddprefix}_scheduler_job_classes where job_class_name = :name"
-		cursor.execute(query, name=self.name)
+		cursor.execute(t"select * from {cursor.ddprefix():q}_scheduler_job_classes where job_class_name = {self.name}")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
@@ -4433,14 +4573,12 @@ class JobClass(SchemaObject):
 		for name in cls.names(connection):
 			yield cls(name, connection)
 
-	def references(self, connection=None):
+	def references(self, connection=None, cache=None):
 		yield from ()
 
-	def referencedby(self, connection=None):
+	def referencedby(self, connection=None, cache=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"select decode(owner, user, null, owner) as owner, job_name from {ddprefix}_scheduler_jobs where job_class = :name"
-		cursor.execute(query, name=self.name)
+		cursor.execute(t"select decode(owner, user, null, owner) as owner, job_name from {cursor.ddprefix():q}_scheduler_jobs where job_class = {self.name}")
 		for rec in cursor:
 			yield Job(rec.job_name, rec.owner, connection)
 
@@ -4453,17 +4591,14 @@ class Job(OwnedSchemaObject):
 
 	def exists(self, connection=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"select 1 from {ddprefix}_scheduler_jobs where owner = nvl(:owner, user) and job_name = :name"
-		cursor.execute(query, owner=self.owner, name=self.name)
+		cursor.execute(t"select 1 from {cursor.ddprefix():q}_scheduler_jobs where owner = nvl({self.owner}, user) and job_name = {self.name}")
 		rec = cursor.fetchone()
 		return rec is not None
 
 	def createsql(self, connection=None, term=True):
 		(connection, cursor) = self.getcursor(connection)
 		ddprefix = cursor.ddprefix()
-		query = f"select * from {ddprefix}_scheduler_jobs where owner = nvl(:owner, user) and job_name = :name"
-		cursor.execute(query, owner=self.owner, name=self.name)
+		cursor.execute(t"select * from {ddprefix:q}_scheduler_jobs where owner = nvl({self.owner}, user) and job_name = {self.name}")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
@@ -4489,8 +4624,7 @@ class Job(OwnedSchemaObject):
 		code.append(f"\t\tcomments=>{sqlliteral(rec.comments)}\n")
 		code.append(f"\t);\n")
 
-		query = f"select argument_position, argument_type, value from {ddprefix}_scheduler_job_args where owner = nvl(:owner, user) and job_name = :job_name order by argument_position"
-		cursor.execute(query, owner=self.owner, job_name=rec.job_name)
+		cursor.execute(t"select argument_position, argument_type, value from {ddprefix:q}_scheduler_job_args where owner = nvl({self.owner}, user) and job_name = {rec.job_name} order by argument_position")
 		for rec2 in cursor:
 			code.append(f"\n")
 			code.append(f"\tsys.dbms_scheduler.set_job_argument_value(\n")
@@ -4514,7 +4648,7 @@ class Job(OwnedSchemaObject):
 
 	def dropsql(self, connection=None, term=True):
 		name = self.getfullname()
-		code = f"begin\n\tdbms_scheduler.drop_job(job_name=>{sqlliteral(name)});\nend;\n"
+		code = f"begin\n\tdbms_scheduler.drop_job(job_name=>{sqlliteral(name)}, force=>true);\nend;\n"
 		if term:
 			code += "/\n"
 		return code
@@ -4542,9 +4676,7 @@ class Job(OwnedSchemaObject):
 			query = f"select owner, job_name from {ddprefix}_scheduler_jobs order by owner, job_name"
 			cursor.execute(query)
 		elif isinstance(owner, str):
-			ddprefix = cursor.ddprefix()
-			query = f"select owner, job_name from {ddprefix}_scheduler_jobs where owner = :owner order by job_name"
-			cursor.execute(query, owner=owner)
+			cursor.execute(t"select owner, job_name from {cursor.ddprefix():q}_scheduler_jobs where owner = {owner} order by job_name")
 		else:
 			ddprefix = cursor.ddprefix()
 			query = f"select owner, job_name from {ddprefix}_scheduler_jobs where owner in ({', '.join(sqlstr(o) for o in owner)}) order by owner, job_name"
@@ -4560,11 +4692,9 @@ class Job(OwnedSchemaObject):
 		for name in cls.names(connection, owner=owner):
 			yield cls(name[0], name[1], connection)
 
-	def references(self, connection=None):
+	def references(self, connection=None, cache=None):
 		(connection, cursor) = self.getcursor(connection)
-		ddprefix = cursor.ddprefix()
-		query = f"select job_class from {ddprefix}_scheduler_jobs where owner = nvl(:owner, user) and job_name = :name"
-		cursor.execute(query, owner=self.owner, name=self.name)
+		cursor.execute(t"select job_class from {cursor.ddprefix():q}_scheduler_jobs where owner = nvl({self.owner}, user) and job_name = {self.name}")
 		rec = cursor.fetchone()
 		if rec is None:
 			raise SQLObjectNotFoundError(self)
@@ -4574,7 +4704,7 @@ class Job(OwnedSchemaObject):
 		if "$" not in rec.job_class and rec.job_class not in system_classes:
 			yield JobClass(rec.job_class, connection)
 
-	def referencedby(self, connection=None):
+	def referencedby(self, connection=None, cache=None):
 		# Oracle does not provide any information about which procedures etc.
 		# the job calls, so skip the check
 		# (To still be able to get objects in a usable order

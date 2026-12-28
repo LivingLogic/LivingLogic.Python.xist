@@ -79,6 +79,20 @@ whitespace removed. If an argument ``chars`` is given and not ``None``,
 characters in ``chars`` will be removed instead.
 
 
+``removeprefix(prefix, /)``
+---------------------------
+
+Remove the prefix ``prefix`` from the string. If the string doesn't start with
+``prefix`` the string is returned unodified.
+
+
+``removesuffix(suffix, /)``
+---------------------------
+
+Remove the suffix ``suffix`` from the string. If the string doesn't start with
+``suffix`` the string is returned unodified.
+
+
 ``split(sep=None, maxsplit=None)``
 ----------------------------------
 
@@ -150,6 +164,20 @@ argument sequence with the string itself as the separator, i.e.:
 	<?print "+".join("1234")?>
 
 outputs ``1+2+3+4``.
+
+
+``isdigit()``
+-------------
+
+``s.isdigit()`` returns ``True`` if all characters in the string ``s`` are
+digits and there is at least one character, ``False`` otherwise.
+
+
+``isasciidigit()``
+------------------
+
+``s.isasciidigit()`` returns ``True`` if all characters in the string ``s`` are
+ASCII digits and there is at least one character, ``False`` otherwise.
 
 
 ``list``
@@ -385,6 +413,13 @@ a date object containing the date portion of the object is returned, so:
 	<?print @(2000-02-29T12:34:56.987654).date()?>
 
 prints ``2000-02-29``.
+
+
+``timestamp()``
+---------------
+
+The method ``timestamp()`` of date and datetime objects returns the number of
+seconds (with microseconds precision) between this date and 1970-01-01T00:00:00.
 
 
 ``calendar(firstweekday=0, mindaysinfirstweek=4)``

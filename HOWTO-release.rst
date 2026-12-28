@@ -35,7 +35,7 @@ Make sure that the tests pass by running::
 
 Add the new version in ``docs/makedownloads.py`` and run (in ``docs/``)::
 
-	LL_URL_SSH_PYTHON=python3 python makedownloads.py
+	LL_URL_SSH_PYTHON=python3 uv run --with execnet==1.9.0 --with=ll-xist python makedownloads.py
 
 
 Creating the packages
@@ -43,7 +43,9 @@ Creating the packages
 
 Commit everything up to now.
 
-Tag the release (with something like `rel-xx-yy` or `rel-xx-yy-zz`).
+Tag the release (with something like `rel-xx-yy` or `rel-xx-yy-zz`)::
+
+	git tag rel-xx-yy-zz
 
 Push the resulting commit and the tag::
 
@@ -76,12 +78,6 @@ Uploading the release to the cheeseshop
 Upload the release to the cheeseshop via (do this in the root directory)::
 
 	make upload
-
-
-Announcing the release
-----------------------
-
-Announce the release on the mailing list.
 
 
 Creating the Windows packages

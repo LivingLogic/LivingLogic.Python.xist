@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 # cython: language_level=3, always_allow_keywords=True
 
-## Copyright 1999-2022 by LivingLogic AG, Bayreuth/Germany
-## Copyright 1999-2022 by Walter Dörwald
+## Copyright 1999-2026 by LivingLogic AG, Bayreuth/Germany
+## Copyright 1999-2026 by Walter Dörwald
 ##
 ## All Rights Reserved
 ##
@@ -70,6 +70,10 @@ def test_css():
 	assert list(e.walknodes(css.selector("*:nth-last-of-type(1)"))) == [e[0], e[0][0], e[0][3], e[2], e[4]]
 	assert list(e.walknodes(css.selector("*:nth-last-of-type(2)"))) == [e[0][2], e[1]]
 
+	e = html.ul(html.li(i) for i in range(4))
+	assert list(e.walknodes(css.selector("*:nth-child(odd)"))) == [e[0], e[2]]
+	assert list(e.walknodes(css.selector("*:nth-child(even)"))) == [e[1], e[3]]
+
 	e = xsc.Frag(html.span(html.b("hurz"), "gurk"))
 	assert list(e.walknodes(css.selector("*:only-child"))) == [e[0], e[0][0]]
 
@@ -79,22 +83,35 @@ def test_css():
 			+html.em(class_="gurk hurz", lang="en-us")
 			+html.em(class_="hurz", lang="de")
 
+	assert list(e.walknodes(css.selector("[class]"))) == [e[0], e[1], e[2]]
 	assert list(e.walknodes(css.selector("em[class='gurk']"))) == [e[0]]
 	assert list(e.walknodes(css.selector("em[class~='gurk']"))) == [e[0], e[1]]
 	assert list(e.walknodes(css.selector("em[lang|='en']"))) == [e[0], e[1]]
+
+	with xsc.build():
+		with xsc.Frag() as e:
+			+html.button(disabled=True)
+
+	assert list(e.walknodes(css.selector(":disabled"))) == [e[0]]
 
 
 def test_applystylesheets1():
 	with xsc.build():
 		with html.html() as e:
 			with html.head():
-				+html.style("p {color: red;}", type="text/css")
+				+html.style("""
+					p {color: red;}
+					button {color: green;}
+					button:disabled {color: blue;}
+				""")
 			with html.body():
 				+html.p("gurk")
+				+html.button("hurz", disabled=True)
 
 	css.applystylesheets(e)
 
 	assert str(e.walknodes(html.p)[0].attrs.style) == "color: red;"
+	assert str(e.walknodes(html.button)[0].attrs.style) == "color: blue;"
 	assert list(e.walknodes(html.style)) == []
 
 

@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 # cython: language_level=3, always_allow_keywords=True
 
-## Copyright 1999-2022 by LivingLogic AG, Bayreuth/Germany
-## Copyright 1999-2022 by Walter Dörwald
+## Copyright 1999-2026 by LivingLogic AG, Bayreuth/Germany
+## Copyright 1999-2026 by Walter Dörwald
 ##
 ## All Rights Reserved
 ##
@@ -18,7 +18,7 @@ These three levels of functionality are implemented in three classes:
 
 :class:`URL`
 	:class:`URL` objects are the names of resources and can be used and
-	modified, regardless of the fact whether these resources actually exits.
+	modified, regardless of the fact whether these resources actually exist.
 	:class:`URL` objects never hits the hard drive or the net.
 
 :class:`Connection`
@@ -41,7 +41,7 @@ Module documentation
 
 
 import os, urllib.request, urllib.error, urllib.parse as urlparse, mimetypes, io, warnings
-import datetime, cgi, re, fnmatch, pickle, errno, threading
+import datetime, re, fnmatch, pickle, errno, threading
 import email
 from email import utils
 
@@ -1628,7 +1628,7 @@ class URLResource(Resource):
 		self._encoding = None
 		contenttype = self._resheaders.get("Content-Type")
 		if contenttype is not None:
-			(mimetype, options) = cgi.parse_header(contenttype)
+			(mimetype, options) = misc.parse_header(contenttype)
 			self._mimetype = mimetype
 			self._encoding = options.get("charset")
 

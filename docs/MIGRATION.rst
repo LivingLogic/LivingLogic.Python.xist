@@ -8,6 +8,138 @@ incompatible changes are listed here. For a list of all changes see
 :ref:`NEWS`.
 
 
+Migrating to version 5.95.2
+===========================
+
+Changes to :mod:`ll.vsql`
+---------------------------
+
+*	A vSQL expression that accesses an attribute of an unknown variable (e.g.
+	``r.name`` with an unknown ``r``) now raises
+	:class:`ll.vsql.VSQLUnknownFieldError` instead of
+	:class:`ll.vsql.VSQLUnknownNameError`.
+
+
+Migrating to version 5.93
+=========================
+
+Changes to :mod:`ll.vsql`
+---------------------------
+
+*	:class:`ll.xist.vsql.VSQLAggregationtError` has been renamed to
+	:class:`ll.xist.vsql.VSQLAggregationError`.
+
+
+Migrating to version 5.90
+=========================
+
+Changes to :mod:`ll.orasql`
+---------------------------
+
+*	XIST now requires oracledb_ 26.0.0 or later.
+
+*	The t-string support has been removed from :meth:`ll.orasql.Cursor.execute`,
+	since oracledb_ 26.0.0 supports t-strings itself. The format specs ``q``
+	and ``l`` work like they did in XIST, so existing code should continue to
+	work unchanged. The only exception is that a t-string can no longer be
+	combined with additional bind parameters passed via ``parameters`` or
+	keyword arguments, i.e.::
+
+		cursor.execute(t"select {value} from dual where 1 = :x", x=1)
+
+	has to be changed to::
+
+		cursor.execute(t"select {value} from dual where 1 = {1}")
+
+	(oracledb_ raises ``DPY-2076`` for the old form).
+
+	.. _oracledb: https://oracle.github.io/python-oracledb/
+
+
+Migrating to version 5.89
+=========================
+
+Changes to :mod:`ll.vsql`
+-------------------------
+
+*	Since :mod:`ll.vsql` supports PostgreSQL in addition to Oracle now, the
+	class :class:`ll.vsql.Query` is abstract and can no longer be instantiated
+	directly. For using Oracle::
+
+		q = vsql.Query()
+
+	has to be changed to::
+
+		q = vsql.OracleQuery()
+
+*	The fields of a :class:`ll.vsql.Group` are passed as positional arguments
+	now, and each :class:`ll.vsql.Field` must carry its own identifier (instead
+	of getting it from the keyword argument name), i.e.::
+
+		group = vsql.Group(
+			"vsql_person",
+			firstname=vsql.Field("firstname", vsql.DataType.STR, "{a}.per_firstname"),
+			lastname=vsql.Field("lastname", vsql.DataType.STR, "{a}.per_lastname"),
+		)
+
+	or::
+
+		group = vsql.Group(
+			"vsql_person",
+			firstname=(vsql.DataType.STR, "{a}.per_firstname"),
+			lastname=(vsql.DataType.STR, "{a}.per_lastname"),
+		)
+
+	has to be changed to::
+
+		group = vsql.Group(
+			"vsql_person",
+			vsql.Field("firstname", vsql.DataType.STR, "{a}.per_firstname"),
+			vsql.Field("lastname", vsql.DataType.STR, "{a}.per_lastname"),
+		)
+
+	(Using :meth:`ll.vsql.Group.add_field` for adding the fields is unaffected
+	by this change.)
+
+
+Migrating to version 5.87
+=========================
+
+Changes to :mod:`ll.orasql`
+---------------------------
+
+*	The format specifier that is used for embeddding literal SQL into t-strings
+	for :meth:`ll.orasql.Cursor.execute` has been changed from ``l`` to ``q``.
+
+
+Migrating to version 5.82
+=========================
+
+Changes to :mod:`ll.vsql`
+-------------------------
+
+*	The argument order for :meth:`ll.vsql.Query.select_sql` and
+	:meth:`ll.vsql.Query.from_sql` has changed to match the Java implementation.
+	So in calls the order of ``comment`` and ``alias`` must be swapped.
+
+*	The method :meth:`ll.vsql.query.register_vsql` has been renamed to
+	:meth:`ll.vsql.query.from_vsql`.
+
+*	Methods of :class:`ll.vsql.Query` that returned the query object before
+	now return the newly registered expression objects. So instead of
+	chaining method call, methods must be called separately now.
+
+
+Migrating to version 5.76
+=========================
+
+Changes to :mod:`ll.ul4c`
+-------------------------
+
+*	The output infrastructure for UL4 (which was using generators before) has
+	been switched to a stream API. The new API is incompatible with the old one.
+
+
 Migrating to version 5.73
 =========================
 
@@ -497,7 +629,7 @@ Changes to ``sisyphus``
 -----------------------
 
 *	The option :attr:`setproctitle` for sisyphus jobs has been renamed to
-	:attr:`proctitle`. 
+	:attr:`proctitle`.
 
 *	The default for the name parameter in :meth:`tasks` for sisyphus jobs has
 	changed from ``str`` to ``None``, i.e. it defaults to unnamed tasks now.

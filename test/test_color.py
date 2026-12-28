@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 # cython: language_level=3, always_allow_keywords=True
 
-## Copyright 2009-2022 by LivingLogic AG, Bayreuth/Germany
-## Copyright 2009-2022 by Walter Dörwald
+## Copyright 2009-2026 by LivingLogic AG, Bayreuth/Germany
+## Copyright 2009-2026 by Walter Dörwald
 ##
 ## All Rights Reserved
 ##
@@ -47,7 +47,7 @@ def test_repr():
 
 def test_str():
 	assert str(color.Color(0x12, 0x34, 0x56)) == "#123456"
-	assert str(color.Color(0x12, 0x34, 0x56, 0x78)) == "rgba(18,52,86,0.471)"
+	assert str(color.Color(0x12, 0x34, 0x56, 0x78)) == "#12345678"
 
 
 def test_r_g_b():
@@ -139,7 +139,7 @@ def test_rellight():
 
 
 def test_withsat():
-	assert color.css("#7f7f7f") == color.css("#0f0").withsat(0.0)
+	assert color.css("#808080") == color.css("#0f0").withsat(0.0)
 	assert color.css("#0f0") == color.css("#0f0").withsat(1.0)
 
 

@@ -46,7 +46,7 @@ XIST also includes the following modules and packages:
 
 	There are implementations for Python, Java and Javascript.
 
-*	:mod:`ll.orasql` provides utilities for working with cx_Oracle_:
+*	:mod:`ll.orasql` provides utilities for working with oracledb_:
 
 	-	It allows calling functions and procedures with keyword arguments.
 
@@ -59,7 +59,14 @@ XIST also includes the following modules and packages:
 	-	Importing the modules adds support for URLs with the scheme ``oracle`` to
 		:mod:`ll.url`.
 
-	.. _cx_Oracle: https://oracle.github.io/python-cx_Oracle/
+	.. _oracledb: https://oracle.github.io/python-oracledb/
+
+*	:mod:`ll.vsql` provides a way to build Oracle SQL queries safely and
+	dynamically using UL4 expressions. Instead of manually concatenating strings,
+	you can express query logic with vSQL (a variant of UL4), which is then
+	compiled into proper SQL. This approach eliminates the risky parts of query
+	construction, effectively preventing SQL injection attacks, while offering
+	the expressive power of an ORM without the overhead.
 
 *	:mod:`ll.make` is an object oriented make replacement. Like make it allows
 	you to specify dependencies between files and actions to be executed
@@ -101,8 +108,7 @@ Operating System :: OS Independent
 Programming Language :: Python
 Programming Language :: Python :: 3 :: Only
 Programming Language :: Python :: 3
-Programming Language :: Python :: 3.8
-Programming Language :: Python :: 3.9
+Programming Language :: Python :: 3.13
 Topic :: Software Development :: Libraries :: Python Modules
 
 # ansistyle
@@ -207,6 +213,9 @@ PI
 template
 templating language
 
+# vSQL
+ORM
+
 # orasql
 Oracle
 cx_Oracle
@@ -240,9 +249,10 @@ description = description.expandtabs(2)
 
 args = dict(
 	name="ll-xist",
-	version="5.72",
-	description="Extensible HTML/XML generator, cross-platform templating language, Oracle utilities and various other tools",
+	version="5.95.2",
+	description="Extensible HTML/XML generator, cross-platform templating language, ORM, Oracle utilities and various other tools",
 	long_description=description,
+	long_description_content_type="text/x-rst",
 	author="Walter Doerwald",
 	author_email="walter@livinglogic.de",
 	url="http://python.livinglogic.de/",
@@ -303,13 +313,13 @@ args = dict(
 		"scripts/orafind.py",
 		"scripts/oracycles.py",
 	],
-	python_requires=">=3.8",
+	python_requires=">=3.14",
 	install_requires=[
-		"cssutils == 2.3.0",
+		"cssutils >= 2.6.0",
 	],
 	extras_require={
-		"oracle": ["cx_Oracle >= 8.0"],
-		"postgres": ["pyscopg[binary] >= 3.0.5"],
+		"oracle": ["oracledb >= 26.0.0"],
+		"postgres": ["psycopg[binary] >= 3.0.5"],
 		"proctitle": ["setproctitle >= 1.1.8"],
 		"html": ["lxml >= 4.3.4"],
 		"requests": ["requests >= 2.22.0"],
@@ -318,9 +328,19 @@ args = dict(
 )
 
 if havecython:
+	# The modules compiled by Cython can't be imported in subinterpreters: this
+	# would require the Cython directive ``subinterpreters_compatible=own_gil``
+	# plus the C macro ``CYTHON_USE_MODULE_STATE=1``, but Cython (as of 3.3.0)
+	# still keeps part of the module state (e.g. the cached builtins) in
+	# process-global C variables, so concurrent imports in subinterpreters
+	# with their own GIL crash (see https://github.com/cython/cython/issues/3689,
+	# https://github.com/cython/cython/issues/8006 and
+	# https://github.com/cython/cython/issues/8007). An installation without
+	# ``LL_USE_CYTHON`` uses the pure Python modules, which work in
+	# subinterpreters.
 	args["cmdclass"] = {"build_ext": build_ext}
 	args["ext_modules"].extend([
-		setuptools.Extension("ll.xist.xsc", ["src/ll/xist/xsc.py"]),
+		# setuptools.Extension("ll.xist.xsc", ["src/ll/xist/xsc.py"]),
 		setuptools.Extension("ll.xist.parse", ["src/ll/xist/parse.py"]),
 		setuptools.Extension("ll.url", ["src/ll/url.py"]),
 		# setuptools.Extension("ll.ul4c", ["src/ll/ul4c.py"]),

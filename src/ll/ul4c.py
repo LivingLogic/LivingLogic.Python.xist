@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 # cython: language_level=3, always_allow_keywords=True
 
-## Copyright 2009-2022 by LivingLogic AG, Bayreuth/Germany
-## Copyright 2009-2022 by Walter Dörwald
+## Copyright 2009-2026 by LivingLogic AG, Bayreuth/Germany
+## Copyright 2009-2026 by Walter Dörwald
 ##
 ## All Rights Reserved
 ##
@@ -23,9 +23,9 @@ possible to implement template renderers in multiple programming languages.
 __docformat__ = "reStructuredText"
 
 
-import re, os.path, datetime, urllib.parse as urlparse, json, collections
+import re, io, os.path, datetime, urllib.parse as urlparse, json, collections
 import locale, itertools, random, functools, math, inspect, contextlib
-import types, textwrap
+import types, textwrap, decimal, operator
 
 from collections import abc
 
@@ -74,6 +74,61 @@ def _create_module(name, doc, **attrs):
 	return module
 
 
+###
+### Stream classes for various output modes.
+###
+
+class NullStream:
+	"""
+	Output stream that ignores all writes.
+	"""
+	def write(self, text):
+		pass
+
+	def writelines(self, lines):
+		pass
+
+	def flush(self):
+		pass
+
+	def close(self):
+		pass
+
+	def __enter__(self):
+		pass
+
+	def __exit__(self, exc_type, exc_value, traceback):
+		pass
+
+
+class XMLEscapeStream:
+	"""
+	Output stream that delegates all writes to an underlying stream, but XML
+	escapes everything that gets written.
+	"""
+	def __init__(self, stream):
+		self.stream = stream
+
+	def write(self, text):
+		self.stream.write(_xmlescape(text))
+
+	def writelines(self, lines):
+		for line in lines:
+			self.write(line)
+
+	def flush(self):
+		self.stream.flush()
+
+	def close(self):
+		self.stream.close()
+
+	def __enter__(self):
+		return self
+
+	def __exit__(self, exc_type, exc_value, traceback):
+		self.close()
+
+
 error_underline = os.environ.get("LL_UL4_ERRORUNDERLINE", "~")[:1] or "~"
 
 
@@ -108,7 +163,8 @@ class LocationError(Exception):
 		prefix = "in local template" if template.parenttemplate is not None else "in template"
 		out = []
 		while template is not None:
-			out.append(repr(template.name) if template.name is not None else "(unnamed)")
+			fullname = template.fullname
+			out.append(repr(fullname) if fullname is not None else "(unnamed)")
 			template = template.parenttemplate
 		return f"{prefix} {' in '.join(out)}"
 
@@ -177,14 +233,17 @@ class Context:
 	# "Builtin" functions, types and modules. Will be exposed to UL4 code
 	builtins = {}
 
-	def __init__(self, globals=None):
+	def __init__(self, globals=None, stream=None):
 		self._globals = globals if globals is not None else {}
 		if not self.builtins:
 			self.add_builtins()
 		self.vars = collections.ChainMap({}, self.globals, self.builtins)
 		self.indents = [] # Stack of additional indentations for the ``<?render?>`` tag
+		self.indentskip = 0 # Number of entries at the start of ``indents`` that the next :class:`IndentAST` must not output (see :meth:`RenderAST._renderobject`)
 		self.escapes = [] # Stack of functions for escaping the output
 		self.asts = [] # Call stack (of :class:`AST` objects)
+		self.template = None # The template that is currently executing
+		self.stream = stream if stream is not None else NullStream()
 
 	@property
 	def globals(self):
@@ -277,6 +336,7 @@ class Context:
 			b["setattr"] = _setattr
 			b["hasattr"] = _hasattr
 			b["dir"] = _dir
+			b["super"] = _super
 			b["bool"] = BoolType
 			b["int"] = IntType
 			b["float"] = FloatType
@@ -402,6 +462,7 @@ class Context:
 				"operator",
 				"Various operators as functions",
 				attrgetter=AttrGetter.ul4_type,
+				itemgetter=ItemGetter.ul4_type,
 			)
 			b["math"] = _create_module(
 				"math",
@@ -433,10 +494,27 @@ class Context:
 		finally:
 			del self.vars.maps[0]
 
-	def output(self, string):
-		for escape in self.escapes:
-			string = escape(string)
-		return string
+	@contextlib.contextmanager
+	def replacetemplate(self, template):
+		oldtemplate = self.template
+		try:
+			self.template = template
+			yield
+		finally:
+			self.template = oldtemplate
+
+	@contextlib.contextmanager
+	def replacestream(self, stream):
+		oldstream = self.stream
+		try:
+			self.stream = stream
+			yield
+		finally:
+			self.stream = oldstream
+
+	def write(self, string):
+		self.indentskip = 0
+		self.stream.write(string)
 
 
 ###
@@ -452,7 +530,7 @@ def _decorateexception(exc, ast, obj=None):
 		exc.__cause__ = LocationError(ast)
 
 
-def _handleexpressioneval(f):
+def _handleeval(f):
 	"""
 	Decorator for an implementation of the :meth:`eval` method that does not
 	do output (so it is a normal method).
@@ -466,31 +544,6 @@ def _handleexpressioneval(f):
 		context.asts.append(self)
 		try:
 			return f(self, context, *args, **kwargs)
-		except (BreakException, ContinueException, ReturnException):
-			# Pass those exception through to the AST nodes that will handle them (:class:`ForBlockAST` or :class:`Template`)
-			raise
-		except Exception as exc:
-			_decorateexception(exc, self)
-			raise
-		finally:
-			context.asts.pop()
-	return wrapped
-
-
-def _handleoutputeval(f):
-	"""
-	Decorator for an implementation of the :meth:`eval` method that does output
-	(so it is a generator).
-
-	This decorator is responsible for exception handling. An exception that
-	bubbles up the Python call stack will generate an exception chain that
-	follows the UL4 call stack.
-	"""
-	@functools.wraps(f)
-	def wrapped(self, context, /, *args, **kwargs):
-		context.asts.append(self)
-		try:
-			yield from f(self, context, *args, **kwargs)
 		except (BreakException, ContinueException, ReturnException):
 			# Pass those exception through to the AST nodes that will handle them (:class:`ForBlockAST` or :class:`Template`)
 			raise
@@ -524,6 +577,23 @@ def _unpackvar(lvalue, value):
 			raise TypeError(f"need {len(lvalue):,} value{'s' if len(lvalue) != 1 else ''} to unpack")
 		for (lvalue, value) in zip(lvalue, value):
 			yield from _unpackvar(lvalue, value)
+
+
+def _unnestvar(lvalue):
+	"""
+	A generator used for recursively unpacking values for inspecting the :class:`AST` nodes in them.
+
+	``lvalue`` may be an :class:`AST` object (in which case the recursion ends)
+	or a (possible nested) sequence of :class:`AST` objects.
+
+	The values produced are AST nodes.
+	"""
+
+	if isinstance(lvalue, AST):
+		yield lvalue
+	else:
+		for sublvalue in lvalue:
+			yield from _unnestvar(sublvalue)
 
 
 def _makevars(signature, args, kwargs):
@@ -926,6 +996,9 @@ class Type:
 				return name in self.plainattrs or name in self.wrappeddataattrs or name in self.wrappedmethattrs
 
 	def dir(self, obj):
+		ul4_dir = getattr(obj, "ul4_dir", None)
+		if ul4_dir is not None:
+			return ul4_dir()
 		ul4_attrs = getattr(obj, "ul4_attrs", None)
 		if ul4_attrs is not None:
 			return ul4_attrs
@@ -989,7 +1062,7 @@ FloatType = FloatType(None, "float", "An floating point value")
 
 
 class StrType(Type):
-	wrappedmethattrs = {"split", "rsplit", "splitlines", "strip", "lstrip", "rstrip", "upper", "lower", "capitalize", "startswith", "endswith", "replace", "count", "find", "rfind", "join"}
+	wrappedmethattrs = {"split", "rsplit", "splitlines", "strip", "lstrip", "rstrip", "removeprefix", "removesuffix", "upper", "lower", "capitalize", "startswith", "endswith", "replace", "count", "find", "rfind", "join", "isdigit", "isasciidigit"}
 
 	def __call__(self, obj="", /):
 		return _str(obj)
@@ -1020,6 +1093,14 @@ class StrType(Type):
 	@staticmethod
 	def rstrip(obj, chars=None, /):
 		return obj.rstrip(chars)
+
+	@staticmethod
+	def removeprefix(obj, prefix, /):
+		return obj.removeprefix(prefix)
+
+	@staticmethod
+	def removesuffix(obj, suffix, /):
+		return obj.removesuffix(suffix)
 
 	@staticmethod
 	def count(obj, sub, start=None, end=None, /):
@@ -1064,6 +1145,14 @@ class StrType(Type):
 	@staticmethod
 	def join(obj, iterable, /):
 		return obj.join(iterable)
+
+	@staticmethod
+	def isdigit(obj, /):
+		return obj.isdigit()
+
+	@staticmethod
+	def isasciidigit(obj, /):
+		return all("0" <= c <= "9" for c in obj) and bool(obj)
 
 StrType = StrType(None, "str", "A string")
 
@@ -1225,7 +1314,7 @@ DateType = DateType(None, "date", "A date")
 
 
 class DateTimeType(DateType.__class__):
-	wrappedmethattrs = DateType.wrappedmethattrs.union({"hour", "minute", "second", "microsecond"})
+	wrappedmethattrs = DateType.wrappedmethattrs.union({"hour", "minute", "second", "microsecond", "timestamp"})
 
 	def __call__(self, year, month, day, hour=0, minute=0, second=0, microsecond=0):
 		return datetime.datetime(year, month, day, hour, minute, second, microsecond)
@@ -1258,6 +1347,13 @@ class DateTimeType(DateType.__class__):
 		weekdayname = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 		monthname = (None, "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 		return f"{weekdayname[obj.weekday()]}, {obj.day:02d} {monthname[obj.month]:3} {obj.year:4} {obj.hour:02}:{obj.minute:02}:{obj.second:02} GMT"
+
+	@staticmethod
+	def timestamp(obj):
+		"""
+		Return the number of seconds since 1970-01-01 with microseconds precision.
+		"""
+		return obj.timestamp()
 
 DateTimeType = DateTimeType(None, "datetime", "A date and time value")
 
@@ -1359,6 +1455,16 @@ class AttrGetter:
 		return [self._fetchattr(obj, a) for a in self.attrs]
 
 
+class ItemGetter:
+	ul4_type = InstantiableType("operator", "itemgetter", "Return a callable object that fetches the given items(s) from its operand.")
+
+	def __init__(self, *items):
+		self.itemgetter = operator.itemgetter(*items)
+
+	def __call__(self, obj):
+		return self.itemgetter(obj)
+
+
 ###
 ### Node classes for the abstract syntax tree
 ###
@@ -1372,10 +1478,6 @@ class AST:
 
 	# Set of attributes available to UL4 templates
 	ul4_attrs = {"type", "template", "pos", "startpos", "startline", "startcol", "source", "startsource", "fullsource", "sourceprefix", "sourcesuffix", "startsourceprefix", "startsourcesuffix", "stopsourceprefix", "stopsourcesuffix"}
-
-	# Specifies whether the node does output (so :meth:`eval` is a generator)
-	# or not (so :meth:`eval` is a normal method).
-	output = False
 
 	def __init__(self, template=None, startpos=None):
 		# ``template`` references the :class:`Template` object of which
@@ -1475,6 +1577,24 @@ class AST:
 	def fullsource(self):
 		return self.template._fullsource
 
+	def walkpaths(self):
+		"""
+		Return an iterator for traversing the syntax tree rooted at ``self``.
+
+		Items produced by the iterator paths, i.e. lists containing the path
+		from the root :class:`Template` object to ``self``.
+
+		Note that the iterator will always produre the same object that will
+		be changed during the iteration. If you want to keep value produced
+		during the iteration, you have to make copies.
+		"""
+		yield from self._walkpaths([])
+
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		path.pop()
+
 	def __repr__(self):
 		parts = [f"<{self.__class__.__module__}.{self.__class__.__qualname__}"]
 		pos = self.pos
@@ -1484,7 +1604,7 @@ class AST:
 		return " ".join(parts)
 
 	def _repr(self):
-		yield from ()
+		yield f"source={self.template.source[self._startpos]!r}"
 
 	def _repr_pretty_(self, p, cycle):
 		prefix = f"<{self.__class__.__module__}.{self.__class__.__qualname__}"
@@ -1565,8 +1685,6 @@ class TextAST(AST):
 
 	ul4_attrs = AST.ul4_attrs.union({"text"})
 
-	output = True
-
 	def __init__(self, template=None, source="", startpos=0, stoppos=0):
 		super().__init__(template, slice(startpos, stoppos))
 		self.text = source[startpos:stoppos]
@@ -1583,7 +1701,7 @@ class TextAST(AST):
 		yield f"text {self.text!r}"
 
 	def eval(self, context):
-		yield context.output(self.text)
+		context.write(self.text)
 
 	def ul4ondump(self, encoder):
 		super().ul4ondump(encoder)
@@ -1617,9 +1735,12 @@ class IndentAST(TextAST):
 		yield f"indent {self.text!r}"
 
 	def eval(self, context):
-		for indent in context.indents:
-			yield context.output(indent)
-		yield context.output(self.text)
+		indents = context.indents
+		if context.indentskip:
+			indents = indents[context.indentskip:]
+		for indent in indents:
+			context.write(indent)
+		context.write(self.text)
 
 
 @register("lineend")
@@ -1710,9 +1831,6 @@ class ConstAST(CodeAST):
 		super().ul4onload(decoder)
 		self.value = decoder.load()
 
-	def _repr(self):
-		yield repr(self.value)
-
 	def _repr_pretty(self, p):
 		p.breakable()
 		p.text("value=")
@@ -1739,19 +1857,25 @@ class SeqItemAST(CodeAST):
 		super().__init__(template, startpos)
 		self.value = value
 
-	def _repr(self):
-		yield f"{self.value!r}"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.value._walkpaths(path)
+		path.pop()
+
+	def asts(self):
+		yield self
 
 	def _repr_pretty(self, p):
 		p.breakable()
 		p.text("value=")
 		p.pretty(self.value)
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval_list(self, context, result):
 		result.append(self.value.eval(context))
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval_set(self, context, result):
 		result.add(self.value.eval(context))
 
@@ -1784,21 +1908,24 @@ class UnpackSeqItemAST(CodeAST):
 		super().__init__(template, startpos)
 		self.value = value
 
-	def _repr(self):
-		yield f"*{self.value!r}"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.value._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable()
 		p.text("value=")
 		p.pretty(self.value)
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval_list(self, context, result):
 		# We're updating the result list here to get a proper location when the ``*`` argument isn't iterable
 		for item in self.value.eval(context):
 			result.append(item)
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval_set(self, context, result):
 		# We're updating the result set here to get a proper location when the ``*`` argument isn't iterable
 		for item in self.value.eval(context):
@@ -1835,8 +1962,11 @@ class DictItemAST(CodeAST):
 		self.key = key
 		self.value = value
 
-	def _repr(self):
-		yield f"{self.key!r}={self.value!r}"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.value._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable()
@@ -1846,7 +1976,7 @@ class DictItemAST(CodeAST):
 		p.text("value=")
 		p.pretty(self.value)
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval_dict(self, context, result):
 		key = self.key.eval(context)
 		value = self.value.eval(context)
@@ -1883,15 +2013,18 @@ class UnpackDictItemAST(CodeAST):
 		super().__init__(template, startpos)
 		self.item = item
 
-	def _repr(self):
-		yield f"**{self.item!r}"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.item._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable()
 		p.text("item=")
 		p.pretty(self.item)
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval_dict(self, context, result):
 		result.update(self.item.eval(context))
 
@@ -1924,8 +2057,11 @@ class PositionalArgumentAST(CodeAST):
 		super().__init__(template, startpos)
 		self.value = value
 
-	def _repr(self):
-		yield f"{self.value!r}"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.value._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable()
@@ -1940,7 +2076,7 @@ class PositionalArgumentAST(CodeAST):
 				raise SyntaxError("positional argument follows keyword argument unpacking")
 		call.args.append(self)
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval_call(self, context, args, kwargs):
 		args.append(self.value.eval(context))
 
@@ -1976,8 +2112,11 @@ class KeywordArgumentAST(CodeAST):
 		self.name = name
 		self.value = value
 
-	def _repr(self):
-		yield f"{self.name}={self.value!r}"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.value._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable()
@@ -1990,7 +2129,7 @@ class KeywordArgumentAST(CodeAST):
 	def append(self, call):
 		call.args.append(self)
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval_call(self, context, args, kwargs):
 		if self.name in kwargs:
 			raise SyntaxError(f"duplicate keyword argument {self.name!r}")
@@ -2026,8 +2165,11 @@ class UnpackListArgumentAST(CodeAST):
 		super().__init__(template, startpos)
 		self.item = item
 
-	def _repr(self):
-		yield f"*{self.item!r}"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.item._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable()
@@ -2040,7 +2182,7 @@ class UnpackListArgumentAST(CodeAST):
 				raise SyntaxError("iterable argument unpacking follows keyword argument unpacking")
 		call.args.append(self)
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval_call(self, context, args, kwargs):
 		for item in self.item.eval(context):
 			args.append(item)
@@ -2074,8 +2216,11 @@ class UnpackDictArgumentAST(CodeAST):
 		super().__init__(template, startpos)
 		self.item = item
 
-	def _repr(self):
-		yield f"**{self.item!r}"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.item._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable()
@@ -2085,7 +2230,7 @@ class UnpackDictArgumentAST(CodeAST):
 	def append(self, call):
 		call.args.append(self)
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval_call(self, context, args, kwargs):
 		item = self.item.eval(context)
 		if hasattr(item, "keys"):
@@ -2128,15 +2273,19 @@ class ListAST(CodeAST):
 		super().__init__(template, startpos)
 		self.items = list(items)
 
-	def _repr(self):
-		yield f"with {len(self.items):,} items"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		for item in self.items:
+			yield from item._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		for item in self.items:
 			p.breakable()
 			p.pretty(item)
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		result = []
 		for item in self.items:
@@ -2185,12 +2334,16 @@ class ListComprehensionAST(CodeAST):
 		self.container = container
 		self.condition = condition
 
-	def _repr(self):
-		yield f"item={self.item!r}"
-		yield f"varname={self.varname!r}"
-		yield f"container={self.container!r}"
-		if self.container is not None:
-			yield f"condition={self.condition!r}"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.item._walkpaths(path)
+		for varname in _unnestvar(self.varname):
+			yield from varname._walkpaths(path)
+		yield from self.container._walkpaths(path)
+		if self.condition is not None:
+			yield from self.condition._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable("")
@@ -2210,7 +2363,7 @@ class ListComprehensionAST(CodeAST):
 			p.text("condition=")
 			p.pretty(self.condition)
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		container = self.container.eval(context)
 		with context.chainvars(): # Don't let loop variables leak into the surrounding scope
@@ -2257,15 +2410,19 @@ class SetAST(CodeAST):
 		super().__init__(template, startpos)
 		self.items = list(items)
 
-	def _repr(self):
-		yield f"with {len(self.items):,} items"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		for item in self.items:
+			yield from item._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		for item in self.items:
 			p.breakable()
 			p.pretty(item)
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		result = set()
 		for item in self.items:
@@ -2314,12 +2471,16 @@ class SetComprehensionAST(CodeAST):
 		self.container = container
 		self.condition = condition
 
-	def _repr(self):
-		yield f"item={self.item!r}"
-		yield f"varname={self.varname!r}"
-		yield f"container={self.container!r}"
-		if self.container is not None:
-			yield f"condition={self.condition!r}"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.item._walkpaths(path)
+		for varname in _unnestvar(self.varname):
+			yield from varname._walkpaths(path)
+		yield from self.container._walkpaths(path)
+		if self.condition is not None:
+			yield from self.condition._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable("")
@@ -2339,7 +2500,7 @@ class SetComprehensionAST(CodeAST):
 			p.text("condition=")
 			p.pretty(self.condition)
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		container = self.container.eval(context)
 		with context.chainvars(): # Don't let loop variables leak into the surrounding scope
@@ -2386,15 +2547,19 @@ class DictAST(CodeAST):
 		super().__init__(template, startpos)
 		self.items = list(items)
 
-	def _repr(self):
-		yield f"with {len(self.items):,} items"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		for item in self.items:
+			yield from item._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		for item in self.items:
 			p.breakable()
 			p.pretty(item)
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		result = {}
 		for item in self.items:
@@ -2448,13 +2613,17 @@ class DictComprehensionAST(CodeAST):
 		self.container = container
 		self.condition = condition
 
-	def _repr(self):
-		yield f"key={self.key!r}"
-		yield f"value={self.value!r}"
-		yield f"varname={self.varname!r}"
-		yield f"container={self.container!r}"
-		if self.container is not None:
-			yield f"condition={self.condition!r}"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.key._walkpaths(path)
+		yield from self.value._walkpaths(path)
+		for varname in _unnestvar(self.varname):
+			yield from varname._walkpaths(path)
+		yield from self.container._walkpaths(path)
+		if self.condition is not None:
+			yield from self.condition._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable()
@@ -2474,7 +2643,7 @@ class DictComprehensionAST(CodeAST):
 			p.text("condition=")
 			p.pretty(self.condition)
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		container = self.container.eval(context)
 		with context.chainvars(): # Don't let loop variables leak into the surrounding scope
@@ -2536,12 +2705,16 @@ class GeneratorExpressionAST(CodeAST):
 		self.container = container
 		self.condition = condition
 
-	def _repr(self):
-		yield f"item={self.item!r}"
-		yield f"varname={self.varname!r}"
-		yield f"container={self.container!r}"
-		if self.container is not None:
-			yield f"condition={self.condition!r}"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.item._walkpaths(path)
+		for varname in _unnestvar(self.varname):
+			yield from varname._walkpaths(path)
+		yield from self.container._walkpaths(path)
+		if self.condition is not None:
+			yield from self.condition._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable()
@@ -2607,26 +2780,23 @@ class VarAST(CodeAST):
 		super().__init__(template, startpos)
 		self.name = name
 
-	def _repr(self):
-		yield repr(self.name)
-
 	def _repr_pretty(self, p):
 		p.breakable()
 		p.text("name=")
 		p.pretty(self.name)
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		try:
 			return context.vars[self.name]
 		except KeyError:
 			return UndefinedVariable(self.name)
 
-	@_handleexpressioneval
+	@_handleeval
 	def evalset(self, context, value):
 		context.vars[self.name] = value
 
-	@_handleexpressioneval
+	@_handleeval
 	def evalmodify(self, context, operator, value):
 		context.vars[self.name] = operator.evalfoldaug(context.vars[self.name], value)
 
@@ -2653,8 +2823,6 @@ class BlockAST(CodeAST):
 		The content of the block.
 	"""
 
-	output = True
-
 	ul4_type = Type("ul4")
 	ul4_attrs = CodeAST.ul4_attrs.union({"stoppos", "stopline", "stopcol", "stopsource", "content"})
 
@@ -2664,6 +2832,13 @@ class BlockAST(CodeAST):
 		self._stopline = None
 		self._stopcol = None
 		self.content = []
+
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		for item in self.content:
+			yield from item._walkpaths(path)
+		path.pop()
 
 	def append(self, item):
 		self.content.append(item)
@@ -2686,12 +2861,10 @@ class BlockAST(CodeAST):
 			yield "pass"
 			yield None
 
-	@_handleoutputeval
+	@_handleeval
 	def eval(self, context):
 		for node in self.content:
-			result = node.eval(context)
-			if node.output:
-				yield from result
+			node.eval(context)
 
 	def ul4ondump(self, encoder):
 		super().ul4ondump(encoder)
@@ -2724,13 +2897,6 @@ class ConditionalBlocksAST(BlockAST):
 		if condition is not None:
 			self.newblock(IfBlockAST(template, startpos, None, condition))
 
-	def _repr_pretty(self, p):
-		p.breakable()
-		with p.group(4, "content=[", "]"):
-			for node in self.content:
-				p.breakable()
-				p.pretty(node)
-
 	def append(self, item):
 		self.content[-1].append(item)
 
@@ -2754,11 +2920,11 @@ class ConditionalBlocksAST(BlockAST):
 		for node in self.content:
 			yield from node._str()
 
-	@_handleoutputeval
+	@_handleeval
 	def eval(self, context):
 		for node in self.content:
 			if isinstance(node, ElseBlockAST) or node.condition.eval(context):
-				yield from node.eval(context)
+				node.eval(context)
 				break
 
 
@@ -2783,18 +2949,18 @@ class IfBlockAST(BlockAST):
 		super().__init__(template, startpos, stoppos)
 		self.condition = condition
 
-	def _repr(self):
-		yield f" condition={self.condition!r}"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.condition._walkpaths(path)
+		for item in self.content:
+			yield from item._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable()
 		p.text("condition=")
 		p.pretty(self.condition)
-		p.breakable()
-		with p.group(4, "content=[", "]"):
-			for node in self.content:
-				p.breakable()
-				p.pretty(node)
 
 	def _str(self):
 		yield "if "
@@ -2835,18 +3001,18 @@ class ElIfBlockAST(BlockAST):
 		super().__init__(template, startpos, stoppos)
 		self.condition = condition
 
-	def _repr(self):
-		yield f" condition={self.condition!r}"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.condition._walkpaths(path)
+		for item in self.content:
+			yield from item._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable()
 		p.text("condition=")
 		p.pretty(self.condition)
-		p.breakable()
-		with p.group(4, "content=[", "]"):
-			for node in self.content:
-				p.breakable()
-				p.pretty(node)
 
 	def _str(self):
 		yield "elif "
@@ -2878,13 +3044,6 @@ class ElseBlockAST(BlockAST):
 	"""
 
 	ul4_type = Type("ul4")
-
-	def _repr_pretty(self, p):
-		p.breakable()
-		with p.group(4, "content=[", "]"):
-			for node in self.content:
-				p.breakable()
-				p.pretty(node)
 
 	def _str(self):
 		yield "else:"
@@ -2926,9 +3085,15 @@ class ForBlockAST(BlockAST):
 		self.varname = varname
 		self.container = container
 
-	def _repr(self):
-		yield f"varname={self.varname!r}"
-		yield f"container={self.container!r}"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		for varname in _unnestvar(self.varname):
+			yield from varname._walkpaths(path)
+		yield from self.container._walkpaths(path)
+		for item in self.content:
+			yield from item._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable()
@@ -2937,11 +3102,6 @@ class ForBlockAST(BlockAST):
 		p.breakable()
 		p.text("container=")
 		p.pretty(self.container)
-		p.breakable()
-		with p.group(4, "content=[", "]"):
-			for node in self.content:
-				p.breakable()
-				p.pretty(node)
 
 	def ul4ondump(self, encoder):
 		super().ul4ondump(encoder)
@@ -2962,14 +3122,14 @@ class ForBlockAST(BlockAST):
 		yield from super()._str()
 		yield -1
 
-	@_handleoutputeval
+	@_handleeval
 	def eval(self, context):
 		container = self.container.eval(context)
 		for item in container:
 			for (lvalue, value) in _unpackvar(self.varname, item):
 				lvalue.evalset(context, value)
 			try:
-				yield from super().eval(context)
+				super().eval(context)
 			except BreakException:
 				break
 			except ContinueException:
@@ -3004,18 +3164,19 @@ class WhileBlockAST(BlockAST):
 		super().__init__(template, startpos, stoppos)
 		self.condition = condition
 
-	def _repr(self):
-		yield f"condition={self.condition!r}"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.condition._walkpaths(path)
+		for item in self.content:
+			yield from item._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable()
 		p.text("condition=")
 		p.pretty(self.condition)
 		p.breakable()
-		with p.group(4, "content=[", "]"):
-			for node in self.content:
-				p.breakable()
-				p.pretty(node)
 
 	def ul4ondump(self, encoder):
 		super().ul4ondump(encoder)
@@ -3034,14 +3195,14 @@ class WhileBlockAST(BlockAST):
 		yield from super()._str()
 		yield -1
 
-	@_handleoutputeval
+	@_handleeval
 	def eval(self, context):
 		while 1:
 			condition = self.condition.eval(context)
 			if not condition:
 				break
 			try:
-				yield from super().eval(context)
+				super().eval(context)
 			except BreakException:
 				break
 			except ContinueException:
@@ -3059,7 +3220,7 @@ class BreakAST(CodeAST):
 	def _str(self):
 		yield "break"
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		raise BreakException()
 
@@ -3075,7 +3236,7 @@ class ContinueAST(CodeAST):
 	def _str(self):
 		yield "continue"
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		raise ContinueException()
 
@@ -3103,9 +3264,11 @@ class AttrAST(CodeAST):
 		self.obj = obj
 		self.attrname = attrname
 
-	def _repr(self):
-		yield f"obj={self.obj!r}"
-		yield f"attrname={self.attrname!r}"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.obj._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable()
@@ -3115,20 +3278,20 @@ class AttrAST(CodeAST):
 		p.text("attrname=")
 		p.pretty(self.attrname)
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		obj = self.obj.eval(context)
 		try:
 			return _type(obj).getattr(obj, self.attrname)
 		except AttributeError:
-			return UndefinedKey(self.attrname)
+			return UndefinedKey(obj, self.attrname)
 
-	@_handleexpressioneval
+	@_handleeval
 	def evalset(self, context, value):
 		obj = self.obj.eval(context)
 		_type(obj).setattr(obj, self.attrname, value)
 
-	@_handleexpressioneval
+	@_handleeval
 	def evalmodify(self, context, operator, value):
 		obj = self.obj.eval(context)
 
@@ -3174,11 +3337,14 @@ class SliceAST(CodeAST):
 		self.index1 = index1
 		self.index2 = index2
 
-	def _repr(self):
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
 		if self.index1 is not None:
-			yield f"index1={self.index1!r}"
+			yield from self.index1._walkpaths(path)
 		if self.index2 is not None:
-			yield f"index2={self.index2!r}"
+			yield from self.index2._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		if self.index1 is not None:
@@ -3190,7 +3356,7 @@ class SliceAST(CodeAST):
 			p.text("index2=")
 			p.pretty(self.index2)
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		index1 = None
 		if self.index1 is not None:
@@ -3229,8 +3395,11 @@ class UnaryAST(CodeAST):
 		super().__init__(template, startpos)
 		self.obj = obj
 
-	def _repr(self):
-		yield repr(self.obj)
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.obj._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable()
@@ -3244,7 +3413,7 @@ class UnaryAST(CodeAST):
 		super().ul4onload(decoder)
 		self.obj = decoder.load()
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		obj = self.obj.eval(context)
 		return self.evalfold(obj)
@@ -3313,6 +3482,8 @@ class BitNotAST(UnaryAST):
 
 	@classmethod
 	def evalfold(cls, obj):
+		if isinstance(obj, bool):
+			obj = int(obj)
 		return ~obj
 
 
@@ -3329,15 +3500,13 @@ class PrintAST(UnaryAST):
 
 	ul4_type = Type("ul4")
 
-	output = True
-
 	def _str(self):
 		yield "print "
 		yield from super()._str()
 
-	@_handleoutputeval
+	@_handleeval
 	def eval(self, context):
-		yield context.output(_str(self.obj.eval(context)))
+		context.write(_str(self.obj.eval(context)))
 
 
 @register("printx")
@@ -3353,15 +3522,13 @@ class PrintXAST(UnaryAST):
 
 	ul4_type = Type("ul4")
 
-	output = True
-
 	def _str(self):
 		yield "printx "
 		yield from super()._str()
 
-	@_handleoutputeval
+	@_handleeval
 	def eval(self, context):
-		yield context.output(_xmlescape(self.obj.eval(context)))
+		context.write(_xmlescape(self.obj.eval(context)))
 
 
 @register("return")
@@ -3381,7 +3548,7 @@ class ReturnAST(UnaryAST):
 		yield "return "
 		yield from super()._str()
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		value = self.obj.eval(context)
 		raise ReturnException(value)
@@ -3407,9 +3574,12 @@ class BinaryAST(CodeAST):
 		self.obj1 = obj1
 		self.obj2 = obj2
 
-	def _repr(self):
-		yield repr(self.obj1)
-		yield repr(self.obj2)
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.obj1._walkpaths(path)
+		yield from self.obj2._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable()
@@ -3427,7 +3597,7 @@ class BinaryAST(CodeAST):
 		self.obj1 = decoder.load()
 		self.obj2 = decoder.load()
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		obj1 = self.obj1.eval(context)
 		obj2 = self.obj2.eval(context)
@@ -3467,15 +3637,15 @@ class ItemAST(BinaryAST):
 		try:
 			return obj1[obj2]
 		except KeyError:
-			return UndefinedKey(obj2)
+			return UndefinedKey(obj1, obj2)
 
-	@_handleexpressioneval
+	@_handleeval
 	def evalset(self, context, value):
 		obj1 = self.obj1.eval(context)
 		obj2 = self.obj2.eval(context)
 		obj1[obj2] = value
 
-	@_handleexpressioneval
+	@_handleeval
 	def evalmodify(self, context, operator, value):
 		obj1 = self.obj1.eval(context)
 		obj2 = self.obj2.eval(context)
@@ -4023,7 +4193,7 @@ class AndAST(BinaryAST):
 		# This is not called from ``eval``, as it doesn't short-circuit
 		return obj1 and obj2
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		obj1 = self.obj1.eval(context)
 		if not obj1:
@@ -4052,7 +4222,7 @@ class OrAST(BinaryAST):
 		# This is not called from ``eval``, as it doesn't short-circuit
 		return obj1 or obj2
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		obj1 = self.obj1.eval(context)
 		if obj1:
@@ -4088,10 +4258,13 @@ class IfAST(CodeAST):
 		self.objcond = objcond
 		self.objelse = objelse
 
-	def _repr(self):
-		yield f"objif={self.objif!r}"
-		yield f"objcond={self.objcond!r}"
-		yield f"objelse={self.objelse!r}"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.objif._walkpaths(path)
+		yield from self.objcond._walkpaths(path)
+		yield from self.objelse._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable()
@@ -4119,7 +4292,7 @@ class IfAST(CodeAST):
 			return objif if objcond.value else objelse
 		return cls(tag, pos, objif, objcond, objelse)
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		if self.objcond.eval(context):
 			return self.objif.eval(context)
@@ -4134,7 +4307,7 @@ class ChangeVarAST(CodeAST):
 
 	Attributes are:
 
-	``lvalue`` : :class:`AST`
+	``lvalue`` : nested :class:`tuple` of :class:`VarAST` objects
 		The left hand side, i.e. the value that will be modified.
 
 	``value`` : :class:`AST`
@@ -4150,9 +4323,13 @@ class ChangeVarAST(CodeAST):
 		self.lvalue = lvalue
 		self.value = value
 
-	def _repr(self):
-		yield f"lvalue={self.lvalue!r}"
-		yield f"value={self.value!r}"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		for lvalue in _unnestvar(self.lvalue):
+			yield from lvalue._walkpaths(path)
+		yield from self.value._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable()
@@ -4188,7 +4365,7 @@ class SetVarAST(ChangeVarAST):
 
 	ul4_type = Type("ul4")
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		value = self.value.eval(context)
 		for (lvalue, value) in _unpackvar(self.lvalue, value):
@@ -4212,7 +4389,7 @@ class AddVarAST(ChangeVarAST):
 
 	ul4_type = Type("ul4")
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		value = self.value.eval(context)
 		for (lvalue, value) in _unpackvar(self.lvalue, value):
@@ -4236,7 +4413,7 @@ class SubVarAST(ChangeVarAST):
 
 	ul4_type = Type("ul4")
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		value = self.value.eval(context)
 		for (lvalue, value) in _unpackvar(self.lvalue, value):
@@ -4260,7 +4437,7 @@ class MulVarAST(ChangeVarAST):
 
 	ul4_type = Type("ul4")
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		value = self.value.eval(context)
 		for (lvalue, value) in _unpackvar(self.lvalue, value):
@@ -4284,7 +4461,7 @@ class FloorDivVarAST(ChangeVarAST):
 
 	ul4_type = Type("ul4")
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		value = self.value.eval(context)
 		for (lvalue, value) in _unpackvar(self.lvalue, value):
@@ -4308,7 +4485,7 @@ class TrueDivVarAST(ChangeVarAST):
 
 	ul4_type = Type("ul4")
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		value = self.value.eval(context)
 		for (lvalue, value) in _unpackvar(self.lvalue, value):
@@ -4332,7 +4509,7 @@ class ModVarAST(ChangeVarAST):
 
 	ul4_type = Type("ul4")
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		value = self.value.eval(context)
 		for (lvalue, value) in _unpackvar(self.lvalue, value):
@@ -4356,7 +4533,7 @@ class ShiftLeftVarAST(ChangeVarAST):
 
 	ul4_type = Type("ul4")
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		value = self.value.eval(context)
 		for (lvalue, value) in _unpackvar(self.lvalue, value):
@@ -4380,7 +4557,7 @@ class ShiftRightVarAST(ChangeVarAST):
 
 	ul4_type = Type("ul4")
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		value = self.value.eval(context)
 		for (lvalue, value) in _unpackvar(self.lvalue, value):
@@ -4405,7 +4582,7 @@ class BitAndVarAST(ChangeVarAST):
 
 	ul4_type = Type("ul4")
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		value = self.value.eval(context)
 		for (lvalue, value) in _unpackvar(self.lvalue, value):
@@ -4430,7 +4607,7 @@ class BitXOrVarAST(ChangeVarAST):
 
 	ul4_type = Type("ul4")
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		value = self.value.eval(context)
 		for (lvalue, value) in _unpackvar(self.lvalue, value):
@@ -4455,7 +4632,7 @@ class BitOrVarAST(ChangeVarAST):
 
 	ul4_type = Type("ul4")
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		value = self.value.eval(context)
 		for (lvalue, value) in _unpackvar(self.lvalue, value):
@@ -4488,10 +4665,13 @@ class CallAST(CodeAST):
 		self.obj = obj
 		self.args = []
 
-	def _repr(self):
-		yield f"obj={self.obj!r}"
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.obj._walkpaths(path)
 		for arg in self.args:
-			yield from arg._repr()
+			yield from arg._walkpaths(path)
+		path.pop()
 
 	def _repr_pretty(self, p):
 		p.breakable()
@@ -4530,11 +4710,11 @@ class CallAST(CodeAST):
 				_decorateexception(exc, self, obj)
 			raise
 
-	@_handleexpressioneval
+	@_handleeval
 	def evalset(self, context, value):
 		raise TypeError("can't use = on call result")
 
-	@_handleexpressioneval
+	@_handleeval
 	def evalmodify(self, context, operator, value):
 		raise TypeError("augmented assigment not allowed for call result")
 
@@ -4564,14 +4744,6 @@ class RenderAST(CallAST):
 		super().__init__(template, startpos, obj)
 		self.indent = None # The indentation before this ``<?render?>``/``<?renderx?>`` tag, i.e. the sibling AST node before ``self``
 
-	output = True
-
-	def _repr(self):
-		yield f"indent={self.indent!r}"
-		yield f"obj={self.obj!r}"
-		for arg in self.args:
-			yield from arg._repr()
-
 	def _repr_pretty(self, p):
 		p.breakable()
 		p.text("indent=")
@@ -4592,38 +4764,57 @@ class RenderAST(CallAST):
 		return (obj, args, kwargs)
 
 	def _renderobject(self, context, obj, args, kwargs):
+		"""
+		Render ``obj`` with the indentation of this tag.
+
+		The indentations of all ``<?render?>`` tags that are currently executing
+		are on the stack ``context.indents``, and every :class:`IndentAST` in
+		the rendered template outputs all of them, so each line of the output
+		is indented.
+
+		This must not happen for a tag that has no indentation of its own,
+		i.e. one that isn't the first thing in its line: The output of the
+		rendered template continues the current line, so the indentations on
+		the stack have been output already. ``context.indentskip`` tells
+		:class:`IndentAST` how many of them to skip. As this only applies to
+		the first line, any output resets it (see :meth:`Context.write`).
+		"""
 		if self.indent is not None:
 			context.indents.append(self.indent.text)
+		else:
+			oldindentskip = context.indentskip
+			context.indentskip = len(context.indents)
 		needscontext = getattr(obj, "ul4_context", False)
 		if needscontext:
-			yield from obj(context, *args, **kwargs)
+			obj(context, *args, **kwargs)
 		else:
-			yield from obj(*args, **kwargs)
+			obj(*args, **kwargs)
 		if self.indent is not None:
 			context.indents.pop()
+		elif context.indentskip:
+			# Nothing has been output, so we're where we were before
+			context.indentskip = oldindentskip
 
 	def _renderxobject(self, context, obj, args, kwargs):
-		context.escapes.append(_xmlescape)
-		try:
-			yield from self._renderobject(context, obj, args, kwargs)
-		finally:
-			context.escapes.pop()
+		with context.replacestream(XMLEscapeStream(context.stream)):
+			self._renderobject(context, obj, args, kwargs)
 
 	def _dontprintobject(self, context, obj):
-		if 0:
-			yield None
 		from ll import misc
-		raise TypeError(f"{misc.format_class(obj)} object can't be rendered")
+		if isinstance(obj, Undefined):
+			raise TypeError(f"{obj!r} can't be rendered")
+		else:
+			raise TypeError(f"{misc.format_class(obj)} object can't be rendered")
 
 	def _printobject(self, context, obj):
 		if self.indent:
-			yield self.indent
-		yield context.output(_str(obj))
+			context.write(self.indent)
+		context.write(_str(obj))
 
 	def _printxobject(self, context, obj):
 		if self.indent:
-			yield self.indent
-		yield context.output(_xmlescape(obj))
+			context.write(self.indent)
+		context.write(_xmlescape(obj))
 
 	_real_renderobject = _renderobject
 	_real_printobject = _dontprintobject
@@ -4632,9 +4823,9 @@ class RenderAST(CallAST):
 		try:
 			ul4_render = getattr(obj, "ul4_render", None)
 			if callable(ul4_render):
-				yield from self._real_renderobject(context, ul4_render, args, kwargs)
+				self._real_renderobject(context, ul4_render, args, kwargs)
 			else:
-				yield from self._real_printobject(context, obj)
+				self._real_printobject(context, obj)
 		except Exception as exc:
 			if inspect.ismethod(obj):
 				_decorateexception(exc, self, obj.__self__)
@@ -4646,13 +4837,13 @@ class RenderAST(CallAST):
 		# We always evaluate the arguments, even if the object turns out
 		# to not be renderable afterwards
 		(obj, args, kwargs) = self._evalobjargs(context)
-		yield from self._render(context, obj, args, kwargs)
+		self._render(context, obj, args, kwargs)
 
-	@_handleexpressioneval
+	@_handleeval
 	def evalset(self, context, value):
 		raise TypeError("can't use = on call result")
 
-	@_handleexpressioneval
+	@_handleeval
 	def evalmodify(self, context, operator, value):
 		raise TypeError("augmented assigment not allowed for call result")
 
@@ -4798,6 +4989,16 @@ class RenderBlockAST(RenderAST):
 		self._stoppos = None
 		self.content = None
 
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.obj._walkpaths(path)
+		for arg in self.args:
+			yield from arg._walkpaths(path)
+		for item in self.content.content:
+			yield from item._walkpaths(path)
+		path.pop()
+
 	def append(self, item):
 		self.content.content.append(item)
 
@@ -4820,7 +5021,7 @@ class RenderBlockAST(RenderAST):
 			raise TypeError(f"multiple values for keyword argument 'content'")
 		kwargs["content"] = TemplateClosure(self.content, context, None)
 
-		yield from self._render(context, obj, args, kwargs)
+		self._render(context, obj, args, kwargs)
 
 	def _str(self):
 		yield self.type
@@ -4884,6 +5085,16 @@ class RenderBlocksAST(RenderAST):
 		self._stoppos = stoppos
 		self.content = []
 
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		yield from self.obj._walkpaths(path)
+		for arg in self.args:
+			yield from arg._walkpaths(path)
+		for item in self.content:
+			yield from item._walkpaths(path)
+		path.pop()
+
 	def append(self, item):
 		self.content.append(item)
 
@@ -4919,16 +5130,6 @@ class RenderBlocksAST(RenderAST):
 			p.breakable()
 			p.pretty(arg)
 		p.breakable()
-		with p.group(4, "content=[", "]"):
-			for node in self.content:
-				p.breakable()
-				p.pretty(node)
-
-	def _repr(self):
-		yield f"indent={self.indent!r}"
-		yield f"obj={self.obj!r}"
-		for arg in self.args:
-			yield from arg._repr()
 
 	def eval(self, context):
 		(obj, args, kwargs) = self._evalobjargs(context)
@@ -4937,8 +5138,8 @@ class RenderBlocksAST(RenderAST):
 		with context.chainvars():
 			# Evaluate the block content and ignore output
 			# (Note that we're not a subclass of :class:`BlockAST`, but have the correct attributes)
-			for output in BlockAST.eval(self, context):
-				pass
+			with context.replacestream(NullStream()):
+				BlockAST.eval(self, context)
 
 			# Check that we have no duplicate arguments
 			vars = context.vars.maps[0]
@@ -4949,13 +5150,13 @@ class RenderBlocksAST(RenderAST):
 			# Copy variables from the block into the keyword arguments (but only the outermost map from the chain)
 			kwargs.update(vars)
 
-		yield from self._render(context, obj, args, kwargs)
+		self._render(context, obj, args, kwargs)
 
-	@_handleexpressioneval
+	@_handleeval
 	def evalset(self, context, value):
 		raise TypeError("can't use = on call result")
 
-	@_handleexpressioneval
+	@_handleeval
 	def evalmodify(self, context, operator, value):
 		raise TypeError("augmented assigment not allowed for call result")
 
@@ -5000,13 +5201,11 @@ class Template(BlockAST):
 	"""
 
 	ul4_type = InstantiableType("ul4", "Template", "An UL4 template")
-	ul4_attrs = BlockAST.ul4_attrs.union({"signature", "doc", "name", "whitespace", "parenttemplate", "fullsource", "renders"})
+	ul4_attrs = BlockAST.ul4_attrs.union({"signature", "doc", "name", "namespace", "fullname", "whitespace", "parenttemplate", "fullsource", "renders"})
 
 	version = "52"
 
-	output = False # Evaluating a template doesn't produce output, but simply stores it in a local variable
-
-	def __init__(self, source=None, name=None, *, whitespace="keep", signature=None):
+	def __init__(self, source=None, name=None, *, namespace=None, whitespace="keep", signature=None):
 		"""
 		Create a :class:`Template` object.
 
@@ -5015,6 +5214,8 @@ class Template(BlockAST):
 
 		``name`` is the name of the template. It will be used in exception
 		messages and should be a valid Python identifier.
+
+		``namespace`` is the namespace name. It defaults to None.
 
 		``whitespace`` specifies how whitespace is handled in the literal text
 		in templates (i.e. the text between the tags):
@@ -5082,6 +5283,7 @@ class Template(BlockAST):
 		super().__init__(self, slice(0, 0), None)
 		self.whitespace = whitespace
 		self.name = name
+		self.namespace = namespace
 		self._fullsource = None
 		self.docpos = None
 		self.parenttemplate = None
@@ -5103,16 +5305,30 @@ class Template(BlockAST):
 			self._fullsource = ""
 			self.stoppos = self._startpos
 
+	def _walkpaths(self, path):
+		path.append(self)
+		yield path
+		# FIXME: signature?
+		for item in self.content:
+			yield from item._walkpaths(path)
+		path.pop()
+
+	@property
+	def fullname(self):
+		if self.name is None:
+			return None
+		return f"{self.namespace}.{self.name}" if self.namespace is not None else self.name
+
 	def _repr(self):
-		yield f"name={self.name!r}"
+		yield f"fullname={self.fullname!r}"
 		yield f"whitespace={self.whitespace!r}"
 		if self.signature is not None:
 			yield f"signature={self.signature}"
 
 	def _repr_pretty(self, p):
 		p.breakable()
-		p.text("name=")
-		p.pretty(self.name)
+		p.text("fullname=")
+		p.pretty(self.fullname)
 		p.breakable()
 		p.text("whitespace=")
 		p.pretty(self.whitespace)
@@ -5123,15 +5339,10 @@ class Template(BlockAST):
 				p.pretty(self.signature)
 			else:
 				p.text(f"signature={self.signature}")
-		p.breakable()
-		with p.group(4, "content=[", "]"):
-			for node in self.content:
-				p.breakable()
-				p.pretty(node)
 
 	def _str(self):
 		yield "def "
-		yield self.name if self.name is not None else "unnamed"
+		yield self.fullname or "unnamed"
 		if self.signature is not None:
 			if isinstance(self.signature, SignatureAST):
 				yield from self.signature._str()
@@ -5157,6 +5368,7 @@ class Template(BlockAST):
 		# Don't call ``super().ul4ondump()`` first, as we want the version to be first
 		encoder.dump(self.version)
 		encoder.dump(self.name)
+		encoder.dump(self.namespace)
 		encoder.dump(self._fullsource)
 		encoder.dump(self.whitespace)
 		_dumpslice(encoder, self.docpos)
@@ -5220,6 +5432,7 @@ class Template(BlockAST):
 		# This is implemented so that the PL/SQL version can put templates into UL4ON dumps.
 		if version is None: # dump is in "source" form
 			self.name = decoder.load()
+			self.namespace = decoder.load()
 			source = decoder.load()
 			signature = decoder.load()
 			self.whitespace = decoder.load()
@@ -5235,6 +5448,7 @@ class Template(BlockAST):
 			if version != self.version:
 				raise ValueError(f"invalid version, expected {self.version!r}, got {version!r}")
 			self.name = decoder.load()
+			self.namespace = decoder.load()
 			self._fullsource = decoder.load()
 			self.whitespace = decoder.load()
 			self.docpos = _loadslice(decoder)
@@ -5300,12 +5514,11 @@ class Template(BlockAST):
 		# Helper method used by :meth:`render` and :meth:`TemplateClosure.render`
 		# where arguments have already been bound
 		try:
-			# Bypass ``self.eval()`` which simply stores the object as a local variable
-			# Also bypass ``super().eval()`` as this would add additional stackframe in exception messages
-			for node in self.content:
-				result = node.eval(context)
-				if node.output:
-					yield from result
+			with context.replacetemplate(self):
+				# Bypass ``self.eval()`` which simply stores the object as a local variable
+				# Also bypass ``super().eval()`` as this would add additional stackframe in exception messages
+				for node in self.content:
+					node.eval(context)
 		except ReturnException:
 			pass
 
@@ -5313,42 +5526,42 @@ class Template(BlockAST):
 	def ul4_render(self, context, /, *args, **kwargs):
 		vars = _makevars(self.signature, args, kwargs)
 		with context.replacevars(vars):
-			yield from self._renderbound(context)
+			self._renderbound(context)
 
-	def render(self, /, *args, **kwargs):
+	def render(self, stream, /, *args, **kwargs):
 		"""
-		Render the template iteratively (i.e. this is a generator).
+		Render the template into the output stream `stream`.
 
 		``args`` and ``kwargs`` contain the top level positional and keyword
 		arguments available to the template code. Positional arguments will
 		only be supported if the template has a signature.
 		"""
-		context = Context()
-		yield from self.ul4_render(context, *args, **kwargs)
+		context = Context(None, stream)
+		self.ul4_render(context, *args, **kwargs)
+		stream.flush()
 
-	def render_with_globals(self, args, kwargs, globals):
+	def render_with_globals(self, stream, args, kwargs, globals):
 		"""
-		Render the template iteratively (i.e. this is a generator).
+		Render the template into the output stream `stream`.
 
 		``args`` and ``kwargs`` contain the top level positional and keyword
 		arguments available to the template code. ``globals`` contains global
 		variables. Positional arguments will only be supported if the template
 		has a signature.
 		"""
-		context = Context(globals)
-		yield from self.ul4_render(context, *args, **kwargs)
-
-	def _rendersbound(self, context):
-		# Helper method used by :meth:`renders` and :meth:`TemplateClosure.renders`
-		# where arguments have already been bound
-		return "".join(self._renderbound(context))
+		context = Context(globals, stream)
+		self.ul4_render(context, *args, **kwargs)
+		stream.flush()
 
 	# This will be exposed to UL4 as ``renders``
 	@withcontext
 	def ul4_renders(self, context, /, *args, **kwargs):
-		vars = _makevars(self.signature, args, kwargs)
-		with context.replacevars(vars):
-			return self._rendersbound(context)
+		stream = io.StringIO()
+		with context.replacestream(stream):
+			vars = _makevars(self.signature, args, kwargs)
+			with context.replacevars(vars):
+				self._renderbound(context)
+		return stream.getvalue()
 
 	def renders(self, /, *args, **kwargs):
 		"""
@@ -5358,8 +5571,7 @@ class Template(BlockAST):
 		arguments available to the template code. Positional arguments will only
 		be supported if the template has a signature.
 		"""
-		context = Context()
-		return self.ul4_renders(context, *args, **kwargs)
+		return self.ul4_renders(Context(), *args, **kwargs)
 
 	def renders_with_globals(self, args, kwargs, globals):
 		"""
@@ -5370,15 +5582,14 @@ class Template(BlockAST):
 		variables. Positional arguments will only be supported if the template
 		has a signature.
 		"""
-		context = Context(globals)
-		return self.ul4_renders(context, *args, **kwargs)
+		return self.ul4_renders(Context(globals), *args, **kwargs)
 
 	def _callbound(self, context):
 		# Helper method used by :meth:`__call__` and :meth:`TemplateClosure.__call__`
 		# where arguments have already been bound
 		try:
-			for output in super().eval(context): # Bypass ``self.eval()`` which simply stores the object as a local variable
-				pass # Ignore all output
+			with context.replacetemplate(self), context.replacestream(NullStream()): # Ignore all output
+				super().eval(context) # Bypass ``self.eval()`` which simply stores the object as a local variable
 		except ReturnException as exc:
 			return exc.value
 
@@ -5403,8 +5614,7 @@ class Template(BlockAST):
 		arguments available to the template code. Positional arguments will
 		only be supported if the template has a signature.
 		"""
-		context = Context()
-		return self.ul4_call(context, *args, **kwargs)
+		return self.ul4_call(Context(), *args, **kwargs)
 
 	def call_with_globals(self, args, kwargs, globals):
 		"""
@@ -5415,8 +5625,7 @@ class Template(BlockAST):
 		variables. Positional arguments will only be supported if the template
 		has a signature.
 		"""
-		context = Context(globals)
-		return self.ul4_call(context, *args, **kwargs)
+		return self.ul4_call(Context(globals), *args, **kwargs)
 
 	def jssource(self):
 		"""
@@ -5443,33 +5652,40 @@ class Template(BlockAST):
 		pattern = r"<\?\s*(ul4|whitespace|printx|print|code|for|while|if|elif|else|end|break|continue|def|return|renderblocks|renderblock|renderx|render|renderx_or_printx|render_or_printx|renderx_or_print|render_or_print|note|doc|ignore)\b(\s*((.|\n)*?)\s*)?\?>"
 		# Last position
 		pos = 0
-		# Nesting level of ``<?ignore?>``/``<?end ignore?>``
-		ignore = 0
-		# Location of the last active outermost ``<?ignore?>`` block
-		last_ignore_tag_pos = None
-		last_ignore_code_pos = None
+		# Nesting level of ``<?ignore?>``, ``<?doc?>`` or ``<?note?>`` blocks
+		nestinglevel = 0
+		# In which type of nested block we're in: "ignore", "doc" or "note"
+		nestingtype = None
+		# Location of the last active outermost nested block
+		last_nested_tag_pos = None
+		last_nested_code_pos = None
 		for match in re.finditer(pattern, source):
-			if not ignore and match.start() != pos:
+			if not nestinglevel and match.start() != pos:
 				yield TextAST(self, source, pos, match.start())
 			tagname = source[slice(*match.span(1))]
-			if tagname == "ignore":
-				if not ignore:
-					# Remember the initial ignore block so we can complain about it
-					# if it remains unclosed
-					last_ignore_tag_pos = slice(*match.span())
-					last_ignore_code_pos = slice(*match.span(3))
-				ignore += 1
-			elif ignore and tagname == "end" and match.group(3) == "ignore":
-				ignore -= 1
-			elif not ignore and tagname != "note":
-				yield Tag(self, tagname, slice(*match.span()), slice(*match.span(3)))
+			if not nestinglevel:
+				if tagname == "ignore" or (tagname in {"doc", "note"} and not match.group(3)):
+					# Remember the initial outer nested block so we can complain
+					# about it if it remains unclosed
+					last_nested_tag_pos = slice(*match.span())
+					last_nested_code_pos = slice(*match.span(3))
+					nestinglevel += 1
+					nestingtype = tagname
+				elif tagname not in {"ignore", "note"}:
+					yield Tag(self, tagname, slice(*match.span()), slice(*match.span(3)))
+			elif tagname == nestingtype and (tagname == "ignore" or not match.group(3)):
+				nestinglevel += 1
+			elif tagname == "end" and match.group(3) == nestingtype:
+				nestinglevel -= 1
+				if not nestinglevel and nestingtype == "doc":
+					yield Tag(self, nestingtype, slice(last_nested_tag_pos.start, match.end()), slice(last_nested_tag_pos.stop, match.start()))
 			pos = match.end()
 		end = len(source)
-		if not ignore and pos != end:
+		if not nestinglevel and pos != end:
 			yield TextAST(self, source, pos, end)
-		if ignore:
-			exc = BlockError("<?ignore?> block unclosed")
-			_decorateexception(exc, Tag(self, "ignore", last_ignore_tag_pos, last_ignore_code_pos))
+		if nestinglevel:
+			exc = BlockError(f"<?{nestingtype}?> block unclosed")
+			_decorateexception(exc, Tag(self, nestingtype, last_nested_tag_pos, last_nested_code_pos))
 			raise exc
 
 	def _tags2lines(self, tags):
@@ -5869,7 +6085,7 @@ class Template(BlockAST):
 			_decorateexception(exc, blockstack[-1])
 			raise exc
 
-	# @_handleexpressioneval
+	# @_handleeval
 	def eval(self, context):
 		signature = self.signature
 		# If our signature is an AST, we have to evaluate it to get the final :class:`inspect.Signature` object
@@ -5968,7 +6184,7 @@ class SignatureAST(CodeAST):
 		else:
 			return ", "
 
-	@_handleexpressioneval
+	@_handleeval
 	def eval(self, context):
 		params = []
 		for (paramname, paramtype, default) in self.params:
@@ -6058,21 +6274,22 @@ class Undefined:
 class UndefinedKey(Undefined):
 	ul4_type = Type(None, "undefinedkey")
 
-	def __init__(self, key):
-		self._key = key
+	def __init__(self, object, key):
+		self.object = object
+		self.key = key
 
 	def __repr__(self):
-		return f"UndefinedKey({self._key!r})"
+		return f"<{self.__class__.__module__}.{self.__class__.__qualname__} object={self.object!r} key={self.key!r} at {id(self):#x}>"
 
 
 class UndefinedVariable(Undefined):
 	ul4_type = Type(None, "undefinedvariable")
 
 	def __init__(self, name):
-		self._name = name
+		self.name = name
 
 	def __repr__(self):
-		return f"UndefinedVariable({self._name!r})"
+		return f"UndefinedVariable({self.name!r})"
 
 
 ###
@@ -6302,6 +6519,31 @@ def _format(obj, fmt, lang=None):
 				locale.setlocale(locale.LC_ALL, oldlocale)
 			except locale.Error:
 				pass
+	elif isinstance(obj, (float, decimal.Decimal)):
+		if lang is None:
+			lang = "en"
+		result = format(obj, fmt)
+		if lang == "en":
+			return result
+		# Shortcut: we know that these languages use commas as the decimal separator
+		elif lang in {"de", "fr", "it", "es", "nl", "no", "pl", "ru", "sv"}:
+			return result.replace(".", ",")
+		oldlocale = locale.getlocale()
+		try:
+			for candidate in (locale.normalize(lang), locale.normalize("en"), ""):
+				try:
+					locale.setlocale(locale.LC_ALL, candidate)
+					decimalpoint = locale.localeconv()["decimal_point"]
+					return result.replace(".", decimalpoint)
+				except locale.Error:
+					if not candidate:
+						return result
+		finally:
+			try:
+				locale.setlocale(locale.LC_ALL, oldlocale)
+			except locale.Error:
+				pass
+		return result
 	else:
 		return format(obj, fmt)
 
@@ -6365,8 +6607,11 @@ def _ceil(number, /, digits=0):
 		return math.ceil(number)
 
 
-def _getattr(obj, attrname, default=None):
-	return _type(obj).getattr(obj, attrname, default)
+def _getattr(obj, attrname, default=object):
+	try:
+		return _type(obj).getattr(obj, attrname, default)
+	except AttributeError:
+		return UndefinedKey(obj, attrname)
 
 
 def _setattr(obj, attrname, value):
@@ -6381,6 +6626,20 @@ def _dir(obj, /):
 	return _type(obj).dir(obj)
 
 
+@withcontext
+def _super(context, obj, /):
+	# See the chapter "Overridden templates" in ``docs/UL4_InterfacingWithPython.rst``
+	ul4_super = getattr(obj, "ul4_super", None)
+	if not callable(ul4_super):
+		from ll import misc
+		raise TypeError(f"super({misc.format_class(obj)}) not supported")
+	template = context.template
+	if template is not None:
+		while template.parenttemplate is not None:
+			template = template.parenttemplate
+	return ul4_super(template)
+
+
 class TemplateClosure(BlockAST):
 	"""
 	A locally defined subtemplate.
@@ -6393,7 +6652,14 @@ class TemplateClosure(BlockAST):
 
 	def __init__(self, template, context, signature):
 		self.template = template
-		self.vars = context.vars.maps[0]
+		# Capture all local scopes of the chain (i.e. everything except the
+		# last two maps, which are the globals and the builtins), not just the
+		# innermost one. Inside a <?renderblocks?> block the innermost scope
+		# is a fresh, empty block scope (see ``RenderBlocksAST.eval``), so a
+		# closure created there would otherwise lose access to the local
+		# variables and parameters of the enclosing template.
+		local_maps = context.vars.maps[:-2]
+		self.vars = collections.ChainMap(*local_maps) if len(local_maps) > 1 else local_maps[0]
 		self.signature = signature
 
 	@withcontext
@@ -6403,24 +6669,27 @@ class TemplateClosure(BlockAST):
 		with context.replacevars(vars):
 			# Call :meth:`_renderbound` to bypass binding the arguments again
 			# (which wouldn't work anyway as ``self.template.signature`` is an :class:`AST` object)
-			yield from self.template._renderbound(context)
+			self.template._renderbound(context)
 
 	# This will be exposed to UL4 as ``renders``
 	@withcontext
 	def ul4_renders(self, context, /, *args, **kwargs):
 		vars = _makevars(self.signature, args, kwargs)
 		vars = collections.ChainMap(vars, self.vars)
-		with context.replacevars(vars):
-			# Call :meth:`_renderbound` to bypass binding the arguments again
-			# (which wouldn't work anyway as ``self.template.signature`` is an :class:`AST` object)
-			return self.template._rendersbound(context)
+		stream = io.StringIO()
+		with context.replacestream(stream):
+			with context.replacevars(vars):
+				# Call :meth:`_renderbound` to bypass binding the arguments again
+				# (which wouldn't work anyway as ``self.template.signature`` is an :class:`AST` object)
+				self.template._renderbound(context)
+		return stream.getvalue()
 
 	@withcontext
 	def ul4_call(self, context, /, *args, **kwargs):
 		vars = _makevars(self.signature, args, kwargs)
 		vars = collections.ChainMap(vars, self.vars)
 		with context.replacevars(vars):
-			# Call :meth:`_renderbound` to bypass binding the arguments again
+			# Call :meth:`_callbound` to bypass binding the arguments again
 			# (which wouldn't work anyway as ``self.template.signature`` is an :class:`AST` object)
 			return self.template._callbound(context)
 
@@ -6437,15 +6706,15 @@ class TemplateClosure(BlockAST):
 			return getattr(self, name)
 
 	def _repr(self):
-		yield f"name={self.name!r}"
+		yield f"fullname={self.fullname!r}"
 		yield f"whitespace={self.whitespace!r}"
 		if self.signature is not None:
 			yield f"signature={self.signature}"
 
 	def _repr_pretty(self, p):
 		p.breakable()
-		p.text("name=")
-		p.pretty(self.name)
+		p.text("fullname=")
+		p.pretty(self.fullname)
 		p.breakable()
 		p.text("whitespace=")
 		p.pretty(self.whitespace)
@@ -6455,3 +6724,103 @@ class TemplateClosure(BlockAST):
 		for node in self.content:
 			p.breakable()
 			p.pretty(node)
+
+
+class BoundTemplate:
+	"""
+	A template bound to an object.
+
+	Calling or rendering a :class:`BoundTemplate` instance passes the object
+	to which the template is bound as the first positional argument.
+	"""
+
+	def __init__(self, object, template):
+		self.object = object
+		self.template = template
+
+	def __repr__(self):
+		return f"<{self.__class__.__module__}.{self.__class__.__qualname__} object={self.object!r} template={self.template!r} at {id(self):#x}>"
+
+	def render(self, stream, /, *args, **kwargs):
+		"""
+		Render the template into the output stream `stream`.
+
+		``args`` and ``kwargs`` contain the top level positional and keyword
+		arguments available to the template code. Positional arguments will
+		only be supported if the template has a signature.
+		"""
+		context = Context(None, stream)
+		self.ul4_render(context, *args, **kwargs)
+
+	def render_with_globals(self, stream, args, kwargs, globals):
+		"""
+		Render the template into the output stream `stream`.
+
+		``args`` and ``kwargs`` contain the top level positional and keyword
+		arguments available to the template code. ``globals`` contains global
+		variables. Positional arguments will only be supported if the template
+		has a signature.
+		"""
+		context = Context(globals, stream)
+		self.ul4_render(context, *args, **kwargs)
+
+	def renders(self, /, *args, **kwargs):
+		"""
+		Render the template as a string.
+
+		``args`` and ``kwargs`` contain the top level positional and keyword
+		arguments available to the template code. Positional arguments will only
+		be supported if the template has a signature.
+		"""
+		stream = io.StringIO()
+		context = Context(None, stream)
+		self.ul4_render(context, *args, **kwargs)
+		return stream.getvalue()
+
+	def renders_with_globals(self, args, kwargs, globals):
+		"""
+		Render the template as a string.
+
+		``args`` and ``kwargs`` contain the top level positional and keyword
+		arguments available to the template code. ``globals`` contains global
+		variables. Positional arguments will only be supported if the template
+		has a signature.
+		"""
+		stream = io.StringIO()
+		context = Context(globals, stream)
+		return self.ul4_renders(context, *args, **kwargs)
+
+	def __call__(self, /, *args, **kwargs):
+		"""
+		Call the template as a function and return the resulting value.
+
+		``args`` and ``kwargs`` contain the top level positional and keyword
+		arguments available to the template code. Positional arguments will
+		only be supported if the template has a signature.
+		"""
+		context = Context(None, NullStream())
+		return self.ul4_call(context, *args, **kwargs)
+
+	def call_with_globals(self, args, kwargs, globals):
+		"""
+		Call the template as a function and return the resulting value.
+
+		``args`` and ``kwargs`` contain the top level positional and keyword
+		arguments available to the template code. ``globals`` contains global
+		variables. Positional arguments will only be supported if the template
+		has a signature.
+		"""
+		context = Context(globals, NullStream())
+		return self.ul4_call(context, *args, **kwargs)
+
+	@withcontext
+	def ul4_render(self, context, /, *args, **kwargs):
+		self.template.ul4_render(context, *(self.object,) + args, **kwargs)
+
+	@withcontext
+	def ul4_renders(self, context, /, *args, **kwargs):
+		return self.template.ul4_renders(context, *(self.object,) + args, **kwargs)
+
+	@withcontext
+	def ul4_call(self, context, /, *args, **kwargs):
+		return self.template.ul4_call(context, *(self.object,) + args, **kwargs)

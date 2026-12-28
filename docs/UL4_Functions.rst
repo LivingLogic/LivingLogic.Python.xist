@@ -660,3 +660,27 @@ prints
 
 ``type`` returns the type of an object as a type object. For type object see the
 following description.
+
+
+``getattr(obj, attrname, default=?, /)``
+========================================
+
+``getattr`` returns the attribute named ``attrname`` of the object ``obj``. If
+``obj`` doesn't have an attribute with that name ``default`` will returned
+(when passed, else an ``UndefinedKey`` object will returned).
+
+
+``hasattr(obj, attrname, /)``
+=============================
+
+``hasattr`` returns whether the object ``obj`` has an attribute named
+``attrname``.
+
+
+``super(obj, /)``
+=================
+
+``super`` gives a template that overrides another template access to the
+overridden one: it returns a view of ``obj`` whose templates are only
+searched behind the template that contains the call. This is only supported
+by objects that can provide such a view (see :ref:`UL4_Super`).

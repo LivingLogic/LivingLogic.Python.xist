@@ -10,6 +10,569 @@ You can download XIST from the Cheeseshop_, go directly to the
 .. autogenerate start
 
 
+5.95.2 (released 12/22/2026)
+----------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+=========================================================================================================================================================== ======================= =====
+File                                                                                                                                                        Type                    Size
+=========================================================================================================================================================== ======================= =====
+`ll_xist-5.95.2-cp315-cp315-macosx_11_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.95.2-cp315-cp315-macosx_11_0_arm64.whl>`_ Mac wheel (Python 3.15) 1436K
+`ll_xist-5.95.2.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.95.2.tar.gz>`_                                                       Source                  860K
+=========================================================================================================================================================== ======================= =====
+
+
+5.95.1 (released 12/22/2026)
+----------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+=========================================================================================================================================================== ======================= =====
+File                                                                                                                                                        Type                    Size
+=========================================================================================================================================================== ======================= =====
+`ll_xist-5.95.1-cp315-cp315-macosx_11_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.95.1-cp315-cp315-macosx_11_0_arm64.whl>`_ Mac wheel (Python 3.15) 1436K
+`ll_xist-5.95.1.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.95.1.tar.gz>`_                                                       Source                  860K
+=========================================================================================================================================================== ======================= =====
+
+
+5.95 (released 12/22/2026)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+======================================================================================================================================================= ======================= =====
+File                                                                                                                                                    Type                    Size
+======================================================================================================================================================= ======================= =====
+`ll_xist-5.95-cp315-cp315-macosx_11_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.95-cp315-cp315-macosx_11_0_arm64.whl>`_ Mac wheel (Python 3.15) 1435K
+`ll_xist-5.95.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.95.tar.gz>`_                                                       Source                  859K
+======================================================================================================================================================= ======================= =====
+
+
+5.94 (released 11/18/2026)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+======================================================================================================================================================= ======================= =====
+File                                                                                                                                                    Type                    Size
+======================================================================================================================================================= ======================= =====
+`ll_xist-5.94-cp314-cp314-macosx_11_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.94-cp314-cp314-macosx_11_0_arm64.whl>`_ Mac wheel (Python 3.14) 1430K
+`ll_xist-5.94.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.94.tar.gz>`_                                                       Source                  843K
+======================================================================================================================================================= ======================= =====
+
+
+5.93 (released 11/09/2026)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+======================================================================================================================================================= ======================= =====
+File                                                                                                                                                    Type                    Size
+======================================================================================================================================================= ======================= =====
+`ll_xist-5.93-cp314-cp314-macosx_11_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.93-cp314-cp314-macosx_11_0_arm64.whl>`_ Mac wheel (Python 3.14) 1430K
+`ll_xist-5.93-cp314-cp314-macosx_27_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.93-cp314-cp314-macosx_27_0_arm64.whl>`_ Mac wheel (Python 3.14) 1433K
+`ll_xist-5.93.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.93.tar.gz>`_                                                       Source                  843K
+======================================================================================================================================================= ======================= =====
+
+
+5.92 (released 09/24/2026)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+======================================================================================================================================================= =========================== =====
+File                                                                                                                                                    Type                        Size
+======================================================================================================================================================= =========================== =====
+`ll_xist-5.92-cp314-cp314-macosx_26_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.92-cp314-cp314-macosx_26_0_arm64.whl>`_ Mac wheel (Python 3.14)     1430K
+`ll_xist-5.92-cp314-cp314-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.92-cp314-cp314-win32.whl>`_                         Windows wheel (Python 3.14) 626K
+`ll_xist-5.92-cp314-cp314-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.92-cp314-cp314-win_amd64.whl>`_                 Windows wheel (Python 3.14) 628K
+`ll_xist-5.92.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.92.tar.gz>`_                                                       Source                      842K
+======================================================================================================================================================= =========================== =====
+
+
+5.91 (released 09/22/2026)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+======================================================================================================================================================= =========================== =====
+File                                                                                                                                                    Type                        Size
+======================================================================================================================================================= =========================== =====
+`ll_xist-5.91-cp314-cp314-macosx_26_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.91-cp314-cp314-macosx_26_0_arm64.whl>`_ Mac wheel (Python 3.14)     1429K
+`ll_xist-5.91-cp314-cp314-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.91-cp314-cp314-win32.whl>`_                         Windows wheel (Python 3.14) 625K
+`ll_xist-5.91-cp314-cp314-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.91-cp314-cp314-win_amd64.whl>`_                 Windows wheel (Python 3.14) 628K
+`ll_xist-5.91.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.91.tar.gz>`_                                                       Source                      843K
+======================================================================================================================================================= =========================== =====
+
+
+5.90.2 (released 09/18/2026)
+----------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+=========================================================================================================================================================== =========================== =====
+File                                                                                                                                                        Type                        Size
+=========================================================================================================================================================== =========================== =====
+`ll_xist-5.90.2-cp314-cp314-macosx_26_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.90.2-cp314-cp314-macosx_26_0_arm64.whl>`_ Mac wheel (Python 3.14)     1427K
+`ll_xist-5.90.2-cp314-cp314-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.90.2-cp314-cp314-win32.whl>`_                         Windows wheel (Python 3.14) 623K
+`ll_xist-5.90.2-cp314-cp314-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.90.2-cp314-cp314-win_amd64.whl>`_                 Windows wheel (Python 3.14) 625K
+`ll_xist-5.90.2.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.90.2.tar.gz>`_                                                       Source                      839K
+=========================================================================================================================================================== =========================== =====
+
+
+5.90.1 (released 09/17/2026)
+----------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+=========================================================================================================================================================== =========================== =====
+File                                                                                                                                                        Type                        Size
+=========================================================================================================================================================== =========================== =====
+`ll_xist-5.90.1-cp314-cp314-macosx_26_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.90.1-cp314-cp314-macosx_26_0_arm64.whl>`_ Mac wheel (Python 3.14)     1427K
+`ll_xist-5.90.1-cp314-cp314-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.90.1-cp314-cp314-win32.whl>`_                         Windows wheel (Python 3.14) 622K
+`ll_xist-5.90.1-cp314-cp314-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.90.1-cp314-cp314-win_amd64.whl>`_                 Windows wheel (Python 3.14) 625K
+`ll_xist-5.90.1.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.90.1.tar.gz>`_                                                       Source                      838K
+=========================================================================================================================================================== =========================== =====
+
+
+5.90 (released 09/15/2026)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+======================================================================================================================================================= ======================= =====
+File                                                                                                                                                    Type                    Size
+======================================================================================================================================================= ======================= =====
+`ll_xist-5.90-cp314-cp314-macosx_26_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.90-cp314-cp314-macosx_26_0_arm64.whl>`_ Mac wheel (Python 3.14) 1427K
+`ll_xist-5.90.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.90.tar.gz>`_                                                       Source                  839K
+======================================================================================================================================================= ======================= =====
+
+
+5.89 (released 08/17/2026)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+======================================================================================================================================================= =========================== =====
+File                                                                                                                                                    Type                        Size
+======================================================================================================================================================= =========================== =====
+`ll_xist-5.89-cp314-cp314-macosx_26_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.89-cp314-cp314-macosx_26_0_arm64.whl>`_ Mac wheel (Python 3.14)     1391K
+`ll_xist-5.89-cp314-cp314-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.89-cp314-cp314-win32.whl>`_                         Windows wheel (Python 3.14) 613K
+`ll_xist-5.89-cp314-cp314-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.89-cp314-cp314-win_amd64.whl>`_                 Windows wheel (Python 3.14) 616K
+`ll_xist-5.89.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.89.tar.gz>`_                                                       Source                      827K
+======================================================================================================================================================= =========================== =====
+
+
+5.88 (released 07/28/2026)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+======================================================================================================================================================= ======================= =====
+File                                                                                                                                                    Type                    Size
+======================================================================================================================================================= ======================= =====
+`ll_xist-5.88-cp314-cp314-macosx_26_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.88-cp314-cp314-macosx_26_0_arm64.whl>`_ Mac wheel (Python 3.14) 1385K
+`ll_xist-5.88.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.88.tar.gz>`_                                                       Source                  811K
+======================================================================================================================================================= ======================= =====
+
+
+5.87 (released 06/11/2026)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+======================================================================================================================================================= =========================== =====
+File                                                                                                                                                    Type                        Size
+======================================================================================================================================================= =========================== =====
+`ll_xist-5.87-cp314-cp314-macosx_26_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.87-cp314-cp314-macosx_26_0_arm64.whl>`_ Mac wheel (Python 3.14)     1381K
+`ll_xist-5.87-cp314-cp314-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.87-cp314-cp314-win32.whl>`_                         Windows wheel (Python 3.14) 607K
+`ll_xist-5.87-cp314-cp314-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.87-cp314-cp314-win_amd64.whl>`_                 Windows wheel (Python 3.14) 609K
+`ll_xist-5.87.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.87.tar.gz>`_                                                       Source                      1752K
+======================================================================================================================================================= =========================== =====
+
+
+5.86 (released 06/02/2026)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+======================================================================================================================================================= =========================== =====
+File                                                                                                                                                    Type                        Size
+======================================================================================================================================================= =========================== =====
+`ll_xist-5.86-cp314-cp314-macosx_26_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.86-cp314-cp314-macosx_26_0_arm64.whl>`_ Mac wheel (Python 3.14)     1378K
+`ll_xist-5.86-cp314-cp314-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.86-cp314-cp314-win32.whl>`_                         Windows wheel (Python 3.14) 604K
+`ll_xist-5.86-cp314-cp314-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.86-cp314-cp314-win_amd64.whl>`_                 Windows wheel (Python 3.14) 607K
+`ll_xist-5.86.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.86.tar.gz>`_                                                       Source                      1748K
+======================================================================================================================================================= =========================== =====
+
+
+5.85 (released 05/20/2026)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+======================================================================================================================================================= =========================== =====
+File                                                                                                                                                    Type                        Size
+======================================================================================================================================================= =========================== =====
+`ll_xist-5.85-cp313-cp313-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.85-cp313-cp313-win32.whl>`_                         Windows wheel (Python 3.13) 601K
+`ll_xist-5.85-cp313-cp313-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.85-cp313-cp313-win_amd64.whl>`_                 Windows wheel (Python 3.13) 603K
+`ll_xist-5.85-cp314-cp314-macosx_26_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.85-cp314-cp314-macosx_26_0_arm64.whl>`_ Mac wheel (Python 3.14)     1377K
+`ll_xist-5.85-cp314-cp314-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.85-cp314-cp314-win32.whl>`_                         Windows wheel (Python 3.14) 603K
+`ll_xist-5.85-cp314-cp314-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.85-cp314-cp314-win_amd64.whl>`_                 Windows wheel (Python 3.14) 606K
+`ll_xist-5.85.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.85.tar.gz>`_                                                       Source                      1746K
+======================================================================================================================================================= =========================== =====
+
+
+5.84 (released 03/30/2026)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+======================================================================================================================================================= =========================== =====
+File                                                                                                                                                    Type                        Size
+======================================================================================================================================================= =========================== =====
+`ll_xist-5.84-cp313-cp313-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.84-cp313-cp313-win32.whl>`_                         Windows wheel (Python 3.13) 600K
+`ll_xist-5.84-cp313-cp313-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.84-cp313-cp313-win_amd64.whl>`_                 Windows wheel (Python 3.13) 603K
+`ll_xist-5.84-cp314-cp314-macosx_26_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.84-cp314-cp314-macosx_26_0_arm64.whl>`_ Mac wheel (Python 3.14)     1377K
+`ll_xist-5.84-cp314-cp314-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.84-cp314-cp314-win32.whl>`_                         Windows wheel (Python 3.14) 603K
+`ll_xist-5.84-cp314-cp314-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.84-cp314-cp314-win_amd64.whl>`_                 Windows wheel (Python 3.14) 605K
+`ll_xist-5.84.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.84.tar.gz>`_                                                       Source                      1746K
+======================================================================================================================================================= =========================== =====
+
+
+5.83 (released 02/05/2026)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+======================================================================================================================================================= ======================= =====
+File                                                                                                                                                    Type                    Size
+======================================================================================================================================================= ======================= =====
+`ll_xist-5.83-cp314-cp314-macosx_26_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.83-cp314-cp314-macosx_26_0_arm64.whl>`_ Mac wheel (Python 3.14) 1377K
+`ll_xist-5.83.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.83.tar.gz>`_                                                       Source                  1746K
+======================================================================================================================================================= ======================= =====
+
+
+5.82.2 (released 12/09/2025)
+----------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+=========================================================================================================================================================== =========================== =====
+File                                                                                                                                                        Type                        Size
+=========================================================================================================================================================== =========================== =====
+`ll_xist-5.82.2-cp313-cp313-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.82.2-cp313-cp313-win32.whl>`_                         Windows wheel (Python 3.13) 600K
+`ll_xist-5.82.2-cp313-cp313-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.82.2-cp313-cp313-win_amd64.whl>`_                 Windows wheel (Python 3.13) 603K
+`ll_xist-5.82.2-cp314-cp314-macosx_26_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.82.2-cp314-cp314-macosx_26_0_arm64.whl>`_ Mac wheel (Python 3.14)     1377K
+`ll_xist-5.82.2-cp314-cp314-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.82.2-cp314-cp314-win32.whl>`_                         Windows wheel (Python 3.14) 603K
+`ll_xist-5.82.2-cp314-cp314-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.82.2-cp314-cp314-win_amd64.whl>`_                 Windows wheel (Python 3.14) 605K
+`ll_xist-5.82.2.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.82.2.tar.gz>`_                                                       Source                      1746K
+=========================================================================================================================================================== =========================== =====
+
+
+5.82.1 (released 12/08/2025)
+----------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+=========================================================================================================================================================== ======================= =====
+File                                                                                                                                                        Type                    Size
+=========================================================================================================================================================== ======================= =====
+`ll_xist-5.82.1-cp314-cp314-macosx_26_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.82.1-cp314-cp314-macosx_26_0_arm64.whl>`_ Mac wheel (Python 3.14) 1377K
+`ll_xist-5.82.1.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.82.1.tar.gz>`_                                                       Source                  1746K
+=========================================================================================================================================================== ======================= =====
+
+
+5.82 (released 12/01/2025)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+======================================================================================================================================================= =========================== =====
+File                                                                                                                                                    Type                        Size
+======================================================================================================================================================= =========================== =====
+`ll_xist-5.82-cp313-cp313-macosx_26_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.82-cp313-cp313-macosx_26_0_arm64.whl>`_ Mac wheel (Python 3.13)     592K
+`ll_xist-5.82-cp313-cp313-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.82-cp313-cp313-win32.whl>`_                         Windows wheel (Python 3.13) 600K
+`ll_xist-5.82-cp313-cp313-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.82-cp313-cp313-win_amd64.whl>`_                 Windows wheel (Python 3.13) 603K
+`ll_xist-5.82-cp314-cp314-macosx_26_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.82-cp314-cp314-macosx_26_0_arm64.whl>`_ Mac wheel (Python 3.14)     1377K
+`ll_xist-5.82-cp314-cp314-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.82-cp314-cp314-win32.whl>`_                         Windows wheel (Python 3.14) 603K
+`ll_xist-5.82-cp314-cp314-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.82-cp314-cp314-win_amd64.whl>`_                 Windows wheel (Python 3.14) 605K
+`ll_xist-5.82.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.82.tar.gz>`_                                                       Source                      1746K
+======================================================================================================================================================= =========================== =====
+
+
+5.81 (released 11/21/2025)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+======================================================================================================================================================= ======================= =====
+File                                                                                                                                                    Type                    Size
+======================================================================================================================================================= ======================= =====
+`ll_xist-5.81-cp314-cp314-macosx_26_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.81-cp314-cp314-macosx_26_0_arm64.whl>`_ Mac wheel (Python 3.14) 1375K
+`ll_xist-5.81.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.81.tar.gz>`_                                                       Source                  1743K
+======================================================================================================================================================= ======================= =====
+
+
+5.80.1 (released 07/22/2025)
+----------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+=========================================================================================================================================================== =========================== ====
+File                                                                                                                                                        Type                        Size
+=========================================================================================================================================================== =========================== ====
+`ll_xist-5.80.1-cp310-cp310-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.80.1-cp310-cp310-win32.whl>`_                         Windows wheel (Python 3.10) 568K
+`ll_xist-5.80.1-cp310-cp310-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.80.1-cp310-cp310-win_amd64.whl>`_                 Windows wheel (Python 3.10) 570K
+`ll_xist-5.80.1-cp311-cp311-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.80.1-cp311-cp311-win32.whl>`_                         Windows wheel (Python 3.11) 567K
+`ll_xist-5.80.1-cp311-cp311-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.80.1-cp311-cp311-win_amd64.whl>`_                 Windows wheel (Python 3.11) 570K
+`ll_xist-5.80.1-cp312-cp312-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.80.1-cp312-cp312-win32.whl>`_                         Windows wheel (Python 3.12) 567K
+`ll_xist-5.80.1-cp312-cp312-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.80.1-cp312-cp312-win_amd64.whl>`_                 Windows wheel (Python 3.12) 570K
+`ll_xist-5.80.1-cp313-cp313-macosx_15_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.80.1-cp313-cp313-macosx_15_0_arm64.whl>`_ Mac wheel (Python 3.13)     560K
+`ll_xist-5.80.1-cp38-cp38-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.80.1-cp38-cp38-win32.whl>`_                             Windows wheel (Python 3.8)  569K
+`ll_xist-5.80.1-cp38-cp38-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.80.1-cp38-cp38-win_amd64.whl>`_                     Windows wheel (Python 3.8)  571K
+`ll_xist-5.80.1-cp39-cp39-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.80.1-cp39-cp39-win32.whl>`_                             Windows wheel (Python 3.9)  569K
+`ll_xist-5.80.1-cp39-cp39-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.80.1-cp39-cp39-win_amd64.whl>`_                     Windows wheel (Python 3.9)  571K
+`ll_xist-5.80.1.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.80.1.tar.gz>`_                                                       Source                      747K
+=========================================================================================================================================================== =========================== ====
+
+
+5.80 (released 07/14/2025)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+======================================================================================================================================================= ======================= ====
+File                                                                                                                                                    Type                    Size
+======================================================================================================================================================= ======================= ====
+`ll_xist-5.80-cp313-cp313-macosx_15_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.80-cp313-cp313-macosx_15_0_arm64.whl>`_ Mac wheel (Python 3.13) 559K
+`ll_xist-5.80.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.80.tar.gz>`_                                                       Source                  747K
+======================================================================================================================================================= ======================= ====
+
+
+5.79 (released 04/11/2025)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+======================================================================================================================================================= ======================= ====
+File                                                                                                                                                    Type                    Size
+======================================================================================================================================================= ======================= ====
+`ll_xist-5.79-cp313-cp313-macosx_15_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.79-cp313-cp313-macosx_15_0_arm64.whl>`_ Mac wheel (Python 3.13) 559K
+`ll_xist-5.79.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.79.tar.gz>`_                                                       Source                  746K
+======================================================================================================================================================= ======================= ====
+
+
+5.78 (released 03/17/2025)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+======================================================================================================================================================= ======================= ====
+File                                                                                                                                                    Type                    Size
+======================================================================================================================================================= ======================= ====
+`ll_xist-5.78-cp313-cp313-macosx_15_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.78-cp313-cp313-macosx_15_0_arm64.whl>`_ Mac wheel (Python 3.13) 556K
+`ll_xist-5.78.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.78.tar.gz>`_                                                       Source                  745K
+======================================================================================================================================================= ======================= ====
+
+
+5.77 (released 11/13/2024)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+======================================================================================================================================================= ======================= ====
+File                                                                                                                                                    Type                    Size
+======================================================================================================================================================= ======================= ====
+`ll_xist-5.77-cp313-cp313-macosx_14_0_arm64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.77-cp313-cp313-macosx_14_0_arm64.whl>`_ Mac wheel (Python 3.13) 557K
+`ll_xist-5.77.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.77.tar.gz>`_                                                       Source                  744K
+======================================================================================================================================================= ======================= ====
+
+
+5.76 (released 07/08/2024)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+===================================================================================================================================================== ====================== ====
+File                                                                                                                                                  Type                   Size
+===================================================================================================================================================== ====================== ====
+`ll-xist-5.76.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll-xist-5.76.tar.gz>`_                                                     Source                 743K
+`ll_xist-5.76-cp39-cp39-macosx_10_9_x86_64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.76-cp39-cp39-macosx_10_9_x86_64.whl>`_ Mac wheel (Python 3.9) 557K
+===================================================================================================================================================== ====================== ====
+
+
+5.75.1 (released 04/11/2024)
+----------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+========================================================================================================================================================= =========================== ====
+File                                                                                                                                                      Type                        Size
+========================================================================================================================================================= =========================== ====
+`ll-xist-5.75.1.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll-xist-5.75.1.tar.gz>`_                                                     Source                      742K
+`ll_xist-5.75.1-cp310-cp310-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.75.1-cp310-cp310-win32.whl>`_                       Windows wheel (Python 3.10) 559K
+`ll_xist-5.75.1-cp310-cp310-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.75.1-cp310-cp310-win_amd64.whl>`_               Windows wheel (Python 3.10) 561K
+`ll_xist-5.75.1-cp311-cp311-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.75.1-cp311-cp311-win32.whl>`_                       Windows wheel (Python 3.11) 558K
+`ll_xist-5.75.1-cp311-cp311-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.75.1-cp311-cp311-win_amd64.whl>`_               Windows wheel (Python 3.11) 561K
+`ll_xist-5.75.1-cp312-cp312-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.75.1-cp312-cp312-win32.whl>`_                       Windows wheel (Python 3.12) 559K
+`ll_xist-5.75.1-cp312-cp312-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.75.1-cp312-cp312-win_amd64.whl>`_               Windows wheel (Python 3.12) 561K
+`ll_xist-5.75.1-cp38-cp38-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.75.1-cp38-cp38-win32.whl>`_                           Windows wheel (Python 3.8)  560K
+`ll_xist-5.75.1-cp38-cp38-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.75.1-cp38-cp38-win_amd64.whl>`_                   Windows wheel (Python 3.8)  562K
+`ll_xist-5.75.1-cp39-cp39-macosx_10_9_x86_64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.75.1-cp39-cp39-macosx_10_9_x86_64.whl>`_ Mac wheel (Python 3.9)      557K
+`ll_xist-5.75.1-cp39-cp39-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.75.1-cp39-cp39-win32.whl>`_                           Windows wheel (Python 3.9)  560K
+`ll_xist-5.75.1-cp39-cp39-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.75.1-cp39-cp39-win_amd64.whl>`_                   Windows wheel (Python 3.9)  562K
+========================================================================================================================================================= =========================== ====
+
+
+5.75 (released 11/21/2023)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+===================================================================================================================================================== ====================== ====
+File                                                                                                                                                  Type                   Size
+===================================================================================================================================================== ====================== ====
+`ll-xist-5.75.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll-xist-5.75.tar.gz>`_                                                     Source                 743K
+`ll_xist-5.75-cp39-cp39-macosx_10_9_x86_64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.75-cp39-cp39-macosx_10_9_x86_64.whl>`_ Mac wheel (Python 3.9) 558K
+===================================================================================================================================================== ====================== ====
+
+
+5.74 (released 03/01/2023)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+===================================================================================================================================================== =============================== =====
+File                                                                                                                                                  Type                            Size
+===================================================================================================================================================== =============================== =====
+`ll-xist-5.74.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll-xist-5.74.tar.gz>`_                                                     Source                          740K
+`ll-xist-5.74.win-amd64-py3.10.msi <http://python-downloads.livinglogic.de/download/xist/ll-xist-5.74.win-amd64-py3.10.msi>`_                         Windows installer (Python 3.10) 1336K
+`ll-xist-5.74.win32-py3.10.msi <http://python-downloads.livinglogic.de/download/xist/ll-xist-5.74.win32-py3.10.msi>`_                                 Windows installer (Python 3.10) 1284K
+`ll_xist-5.74-cp310-cp310-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.74-cp310-cp310-win32.whl>`_                       Windows wheel (Python 3.10)     557K
+`ll_xist-5.74-cp310-cp310-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.74-cp310-cp310-win_amd64.whl>`_               Windows wheel (Python 3.10)     560K
+`ll_xist-5.74-cp38-cp38-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.74-cp38-cp38-win32.whl>`_                           Windows wheel (Python 3.8)      557K
+`ll_xist-5.74-cp38-cp38-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.74-cp38-cp38-win_amd64.whl>`_                   Windows wheel (Python 3.8)      560K
+`ll_xist-5.74-cp39-cp39-macosx_10_9_x86_64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.74-cp39-cp39-macosx_10_9_x86_64.whl>`_ Mac wheel (Python 3.9)          559K
+`ll_xist-5.74-cp39-cp39-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.74-cp39-cp39-win32.whl>`_                           Windows wheel (Python 3.9)      557K
+`ll_xist-5.74-cp39-cp39-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.74-cp39-cp39-win_amd64.whl>`_                   Windows wheel (Python 3.9)      560K
+===================================================================================================================================================== =============================== =====
+
+
+5.73.2 (released 08/16/2022)
+----------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+========================================================================================================================================================= =============================== =====
+File                                                                                                                                                      Type                            Size
+========================================================================================================================================================= =============================== =====
+`ll-xist-5.73.2.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll-xist-5.73.2.tar.gz>`_                                                     Source                          739K
+`ll-xist-5.73.2.win-amd64-py3.10.msi <http://python-downloads.livinglogic.de/download/xist/ll-xist-5.73.2.win-amd64-py3.10.msi>`_                         Windows installer (Python 3.10) 1336K
+`ll-xist-5.73.2.win32-py3.10.msi <http://python-downloads.livinglogic.de/download/xist/ll-xist-5.73.2.win32-py3.10.msi>`_                                 Windows installer (Python 3.10) 1284K
+`ll_xist-5.73.2-cp310-cp310-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.73.2-cp310-cp310-win32.whl>`_                       Windows wheel (Python 3.10)     557K
+`ll_xist-5.73.2-cp310-cp310-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.73.2-cp310-cp310-win_amd64.whl>`_               Windows wheel (Python 3.10)     559K
+`ll_xist-5.73.2-cp38-cp38-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.73.2-cp38-cp38-win32.whl>`_                           Windows wheel (Python 3.8)      557K
+`ll_xist-5.73.2-cp38-cp38-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.73.2-cp38-cp38-win_amd64.whl>`_                   Windows wheel (Python 3.8)      560K
+`ll_xist-5.73.2-cp39-cp39-macosx_10_9_x86_64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.73.2-cp39-cp39-macosx_10_9_x86_64.whl>`_ Mac wheel (Python 3.9)          559K
+`ll_xist-5.73.2-cp39-cp39-win32.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.73.2-cp39-cp39-win32.whl>`_                           Windows wheel (Python 3.9)      557K
+`ll_xist-5.73.2-cp39-cp39-win_amd64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.73.2-cp39-cp39-win_amd64.whl>`_                   Windows wheel (Python 3.9)      559K
+========================================================================================================================================================= =============================== =====
+
+
+5.73.1 (released 08/10/2022)
+----------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+========================================================================================================================================================= ====================== ====
+File                                                                                                                                                      Type                   Size
+========================================================================================================================================================= ====================== ====
+`ll-xist-5.73.1.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll-xist-5.73.1.tar.gz>`_                                                     Source                 738K
+`ll_xist-5.73.1-cp39-cp39-macosx_10_9_x86_64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.73.1-cp39-cp39-macosx_10_9_x86_64.whl>`_ Mac wheel (Python 3.9) 559K
+========================================================================================================================================================= ====================== ====
+
+
+5.73 (released 08/10/2022)
+--------------------------
+
+.. tabularcolumns:: |l|l|r|
+
+.. rst-class:: download
+
+===================================================================================================================================================== ====================== ====
+File                                                                                                                                                  Type                   Size
+===================================================================================================================================================== ====================== ====
+`ll-xist-5.73.tar.gz <http://python-downloads.livinglogic.de/download/xist/ll-xist-5.73.tar.gz>`_                                                     Source                 739K
+`ll_xist-5.73-cp39-cp39-macosx_10_9_x86_64.whl <http://python-downloads.livinglogic.de/download/xist/ll_xist-5.73-cp39-cp39-macosx_10_9_x86_64.whl>`_ Mac wheel (Python 3.9) 560K
+===================================================================================================================================================== ====================== ====
+
+
 5.72 (released 08/04/2022)
 --------------------------
 

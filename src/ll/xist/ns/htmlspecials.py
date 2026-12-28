@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 # cython: language_level=3, always_allow_keywords=True
 
-## Copyright 1999-2022 by LivingLogic AG, Bayreuth/Germany
-## Copyright 1999-2022 by Walter Dörwald
+## Copyright 1999-2026 by LivingLogic AG, Bayreuth/Germany
+## Copyright 1999-2026 by Walter Dörwald
 ##
 ## All Rights Reserved
 ##
@@ -28,9 +28,9 @@ xmlns = "http://xmlns.livinglogic.de/xist/ns/htmlspecials"
 
 
 class html(html_.html):
-	"""
+	r"""
 	Creates an :class:`ll.xist.ns.html.html` element and automatically sets the
-	``lang`` and ``xml:lang`` attributes to the ``converter``\\s configured language.
+	``lang`` and ``xml:lang`` attributes to the ``converter``\s configured language.
 	"""
 	xmlns = xmlns
 

@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 # cython: language_level=3, always_allow_keywords=True
 
-## Copyright 1999-2022 by LivingLogic AG, Bayreuth/Germany
-## Copyright 1999-2022 by Walter Dörwald
+## Copyright 1999-2026 by LivingLogic AG, Bayreuth/Germany
+## Copyright 1999-2026 by Walter Dörwald
 ##
 ## All Rights Reserved
 ##
@@ -115,7 +115,7 @@ def iterpath(node):
 	yield [node]
 	if hasattr(node, "text") and node.text:
 		yield [node, node.text]
-	if hasattr(node, "getchildren"):
+	if hasattr(node, "findall"):
 		for child in node:
 			for path in iterpath(child):
 				yield [node] + path

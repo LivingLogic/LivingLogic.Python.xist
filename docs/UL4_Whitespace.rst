@@ -59,6 +59,11 @@ parameter in the constructor. The possible values are:
 	of ``B`` to the indentation level of the ``<?render?>`` tag in the template
 	``A``.
 
+	A ``<?render?>`` tag that isn't the first thing in its line has no
+	indentation level: The first line of the output of ``B`` continues the
+	current line, and the following lines are only indented as far as the
+	output of ``A`` itself is.
+
 It is also possible to specify the whitespace behaviour in the template itself
 with the ``<?whitespace?>`` tag, so:
 

@@ -46,7 +46,7 @@ latex.LaTeXTranslator.visit_definition = visit_definition
 # -- General configuration ------------------------------------------------
 
 # If your documentation needs a minimal Sphinx version, state it here.
-needs_sphinx = '4.1' # This fixed bug #6165 (``tab_width`` was ignored)
+needs_sphinx = '5.3' # 4.1 fixed bug #6165 (``tab_width`` was ignored)
 
 # Add any Sphinx extension module names here, as strings. They can be
 # extensions coming with Sphinx (named 'sphinx.ext.*') or your custom
@@ -56,15 +56,15 @@ extensions = [
 	"sphinx.ext.inheritance_diagram",
 	"sphinx.ext.intersphinx",
 	"sphinx.ext.viewcode",
+	"sphinxcontrib.jquery",
+	"sphinx_linklint.ext",
 ]
 
 # Add any paths that contain templates here, relative to this directory.
-templates_path = ['_templates']
+templates_path = ["_templates"]
 
 # The suffix(es) of source filenames.
-# You can specify multiple suffix as a list of string:
-# source_suffix = ['.rst', '.md']
-source_suffix = '.rst'
+source_suffix = {".rst": "restructuredtext"}
 
 # The encoding of source files.
 #source_encoding = 'utf-8-sig'
@@ -182,9 +182,9 @@ html_theme_path = ["."]
 
 html_permalinks = True
 
-if os.path.exists("sphinx_ll_theme/static/fontawesome-pro-6.1.1-web"):
+if os.path.exists("sphinx_ll_theme/static/fontawesome-pro-6.5.1-web"):
 	html_theme_options = {
-		"font_awesome_url": "../fontawesome-pro-6.1.1-web/css/all.min.css",
+		"font_awesome_url": "../fontawesome-pro-6.5.1-web/css/all.min.css",
 		"font_awesome_style": "fal",
 		"font_awesome_name": "Font Awesome 6 Pro",
 		"font_awesome_weight": "400",
@@ -192,7 +192,7 @@ if os.path.exists("sphinx_ll_theme/static/fontawesome-pro-6.1.1-web"):
 	html_permalinks_icon = "<i class='fal fa-link'></i>"
 else:
 	html_theme_options = {
-		"font_awesome_url": "../fontawesome-free-6.1.1-web/css/all.min.css",
+		"font_awesome_url": "../fontawesome-free-6.5.1-web/css/all.min.css",
 		"font_awesome_style": "fas",
 		"font_awesome_name": "Font Awesome 6 Free",
 		"font_awesome_weight": "900",
@@ -378,11 +378,11 @@ texinfo_documents = [
 
 # Configuration for intersphinx: refer to other Python libraries.
 intersphinx_mapping = {
-	"python": ("https://docs.python.org/3.8", None),
-	"requests": ("https://requests.readthedocs.io/en/latest/", None),
-	"oracledb": ("https://python-oracledb.readthedocs.io/en/latest/", None),
-	"cx_Oracle": ("https://cx-oracle.readthedocs.io/en/latest/", None),
-	"psycopg": ("https://www.psycopg.org/psycopg3/docs/", None)
+	"python": ("https://docs.python.org/3.14", None),
+	"requests": ("https://requests.readthedocs.io/en/latest", None),
+	"oracledb": ("https://python-oracledb.readthedocs.io/en/latest", None),
+	"cx_Oracle": ("https://cx-oracle.readthedocs.io/en/latest", None),
+	"psycopg": ("https://www.psycopg.org/psycopg3/docs", None)
 }
 
 autoclass_content = "class"
@@ -425,255 +425,7 @@ class HTML5Translator(html5.HTML5Translator):
 	pass
 
 
-class UL4Lexer(RegexLexer):
-	"""
-	Generic lexer for UL4.
-
-	.. versionadded:: 2.12
-	"""
-
-	flags = re.MULTILINE | re.DOTALL
-
-	name = 'UL4'
-	aliases = ['ul4']
-	filenames = ['*.ul4']
-
-	tokens = {
-		"root": [
-			(
-				# Template header without name:
-				# ``<?ul4?>``
-				r"(<\?)(\s*)(ul4)(\s*)(\?>)",
-				bygroups(Comment.Preproc, Text.Whitespace, Keyword, Text.Whitespace, Comment.Preproc),
-			),
-			(
-				# Template header with name (potentially followed by the signature):
-				# ``<?ul4 foo(bar=42)?>``
-				r"(<\?)(\s*)(ul4)(\s*)([a-zA-Z_][a-zA-Z_0-9]*)?\b",
-				bygroups(Comment.Preproc, Text.Whitespace, Keyword, Text.Whitespace, Name.Function),
-				"ul4", # Switch to "expression" mode
-			),
-			(
-				# Comment:
-				# ``<?note foobar?>``
-				r"<\?\s*note\s+.*?\?>",
-				Comment,
-			),
-			(
-				# Template documentation:
-				# ``<?doc foobar?>``
-				r"<\?\s*doc\s+.*?\?>",
-				String.Doc,
-			),
-			(
-				# ``<?ignore?>`` tag for commenting out code:
-				# ``<?ignore?>...<?end ignore?>``
-				r"<\?\s*ignore\s*\?>",
-				Comment,
-				"ignore", # Switch to "ignore" mode
-			),
-			(
-				# ``<?def?>`` tag for defining local templates
-				# ``<?def foo(bar=42)?>...<?end def?>``
-				r"(<\?)(\s*)(def)(\s*)([a-zA-Z_][a-zA-Z_0-9]*)?\b",
-				bygroups(Comment.Preproc, Text.Whitespace, Keyword, Text.Whitespace, Name.Function),
-				"ul4", # Switch to "expression" mode
-			),
-			(
-				# The rest of the supported tags
-				r"(<\?)(\s*)(printx|print|for|if|elif|else|while|code|renderblocks?|renderx?|renderx?_or_printx?)\b",
-				bygroups(Comment.Preproc, Text.Whitespace, Keyword),
-				"ul4", # Switch to "expression" mode
-			),
-			(
-				# ``<?end?>`` tag for ending ``<?def?>``, ``<?for?>``,
-				# ``<?if?>``, ``<?while?>``, ``<?renderblock?>`` and
-				# ``<?renderblocks?>`` blocks.
-				r"(<\?)(\s*)(end)\b",
-				bygroups(Comment.Preproc, Text.Whitespace, Keyword),
-				"end", # Switch to "end tag" mode
-			),
-			(
-				# ``<?whitespace?>`` tag for configuring whitespace handlng
-				r"(<\?)(\s*)(whitespace)\b",
-				bygroups(Comment.Preproc, Text.Whitespace, Keyword),
-				"whitespace", # Switch to "whitespace" mode
-			),
-			# Plain text
-			(r"[^<]+", Other),
-			(r"<", Other),
-		],
-		# Ignore mode ignores everything upto the matching ``<?end ignore?>`` tag
-		"ignore": [
-			# Nested ``<?ignore?>`` tag
-			(r"<\?\s*ignore\s*\?>", Comment, "#push"),
-			# ``<?end ignore?>`` tag
-			(r"<\?\s*end\s+ignore\s*\?>", Comment, "#pop"),
-			# Everything else
-			(r"[^<]+", Comment),
-			(r".", Comment),
-		],
-		# UL4 expressions
-		"ul4": [
-			# End the tag
-			(r"\?>", Comment.Preproc, "#pop"),
-			# Start triple quoted string constant
-			("'''", String, "string13"),
-			('"""', String, "string23"),
-			# Start single quoted string constant
-			("'", String, "string1"),
-			('"', String, "string2"),
-			# Floating point number
-			(r"\d+\.\d*([eE][+-]?\d+)?", Number.Float),
-			(r"\.\d+([eE][+-]?\d+)?", Number.Float),
-			(r"\d+[eE][+-]?\d+", Number.Float),
-			# Binary integer: ``0b101010``
-			(r"0[bB][01]+", Number.Bin),
-			# Octal integer: ``0o52``
-			(r"0[oO][0-7]+", Number.Oct),
-			# Hexadecimal integer: ``0x2a``
-			(r"0[xX][0-9a-fA-F]+", Number.Hex),
-			# Date or datetime: ``@(2000-02-29)``/``@(2000-02-29T12:34:56.987654)``
-			(r"@\(\d\d\d\d-\d\d-\d\d(T(\d\d:\d\d(:\d\d(\.\d{6})?)?)?)?\)", Literal.Date),
-			# Color: ``#fff``, ``#fff8f0`` etc.
-			(r"#[0-9a-fA-F]{8}", Literal.Color),
-			(r"#[0-9a-fA-F]{6}", Literal.Color),
-			(r"#[0-9a-fA-F]{3,4}", Literal.Color),
-			# Decimal integer: ``42``
-			(r"\d+", Number.Integer),
-			# Operators
-			(r"//|==|!=|>=|<=|<<|>>|\+=|-=|\*=|/=|//=|<<=|>>=|&=|\|=|^=|=|[\[\]{},:*/().~%&|<>^+-]", Operator),
-			# Keywords
-			(words(("for", "in", "if", "else", "not", "is", "and", "or"), suffix=r"\b"), Keyword),
-			# Builtin constants
-			(words(("None", "False", "True"), suffix=r"\b"), Keyword.Constant),
-			# Variable names
-			(r"[a-zA-Z_][a-zA-Z0-9_]*", Name),
-			# Whitespace
-			(r"\s+", Text.Whitespace),
-		],
-		# ``<?end ...?>`` tag for closing the last open block
-		"end": [
-			(r"\?>", Comment.Preproc, "#pop"),
-			(words(("for", "if", "def", "while", "renderblock", "renderblocks"), suffix=r"\b"), Keyword),
-			(r"\s+", Text),
-		],
-		# Content of the ``<?whitespace ...?>`` tag:
-		# ``keep``, ``string`` or ``smart``
-		"whitespace": [
-			(r"\?>", Comment.Preproc, "#pop"),
-			(words(("keep", "strip", "smart"), suffix=r"\b"), Comment.Preproc),
-			(r"\s+", Text.Whitespace),
-		],
-		# Inside a string constant
-		"stringescapes": [
-			(r"""\\[\\'"abtnfr]""", String.Escape),
-			(r"\\x[0-9a-fA-F]{2}", String.Escape),
-			(r"\\u[0-9a-fA-F]{4}", String.Escape),
-			(r"\\U[0-9a-fA-F]{8}", String.Escape),
-		],
-		# Inside a triple quoted string started with ``'''``
-		"string13": [
-			(r"'''", String, "#pop"),
-			include("stringescapes"),
-			(r"[^\\']+", String),
-			(r'.', String),
-		],
-		# Inside a triple quoted string started with ``"""``
-		"string23": [
-			(r'"""', String, "#pop"),
-			include("stringescapes"),
-			(r'[^\\"]+', String),
-			(r'.', String),
-		],
-		# Inside a single quoted string started with ``'``
-		"string1": [
-			(r"'", String, "#pop"),
-			include("stringescapes"),
-			(r"[^\\']+", String),
-			(r'.', String),
-		],
-		# Inside a single quoted string started with ``"``
-		"string2": [
-			(r'"', String, "#pop"),
-			include("stringescapes"),
-			(r'[^\\"]+', String),
-			(r'.', String),
-		],
-	}
-
-class HTMLUL4Lexer(DelegatingLexer):
-	"""
-	Lexer for UL4 embedded in HTML.
-	"""
-
-	name = 'HTML+UL4'
-	aliases = ['html+ul4']
-	filenames = ['*.htmlul4']
-
-	def __init__(self, **options):
-		super().__init__(HtmlLexer, UL4Lexer, **options)
-
-
-class XMLUL4Lexer(DelegatingLexer):
-	"""
-	Lexer for UL4 embedded in XML.
-	"""
-
-	name = 'XML+UL4'
-	aliases = ['xml+ul4']
-	filenames = ['*.xmlul4']
-
-	def __init__(self, **options):
-		super().__init__(XmlLexer, UL4Lexer, **options)
-
-
-class CSSUL4Lexer(DelegatingLexer):
-	"""
-	Lexer for UL4 embedded in CSS.
-	"""
-
-	name = 'CSS+UL4'
-	aliases = ['css+ul4']
-	filenames = ['*.cssul4']
-
-	def __init__(self, **options):
-		super().__init__(CssLexer, UL4Lexer, **options)
-
-
-class JavascriptUL4Lexer(DelegatingLexer):
-	"""
-	Lexer for UL4 embedded in Javascript.
-	"""
-
-	name = 'Javascript+UL4'
-	aliases = ['js+ul4']
-	filenames = ['*.jsul4']
-
-	def __init__(self, **options):
-		super().__init__(JavascriptLexer, UL4Lexer, **options)
-
-
-class PythonUL4Lexer(DelegatingLexer):
-	"""
-	Lexer for UL4 embedded in Python.
-	"""
-
-	name = 'Python+UL4'
-	aliases = ['py+ul4']
-	filenames = ['*.pyul4']
-
-	def __init__(self, **options):
-		super().__init__(PythonLexer, UL4Lexer, **options)
-
-
 def setup(app):
 	app.require_sphinx("5.0")
 	app.connect('autodoc-skip-member', autodoc_skip_member)
 	app.set_translator("html", HTML5Translator, True)
-	app.add_lexer("ul4", UL4Lexer)
-	app.add_lexer("html+ul4", HTMLUL4Lexer)
-	app.add_lexer("xml+ul4", XMLUL4Lexer)
-	app.add_lexer("css+ul4", CSSUL4Lexer)
-	app.add_lexer("js+ul4", JavascriptUL4Lexer)
-	app.add_lexer("py+ul4", PythonUL4Lexer)

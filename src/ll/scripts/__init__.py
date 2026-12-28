@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 # cython: language_level=3, always_allow_keywords=True
 
-## Copyright 1999-2022 by LivingLogic AG, Bayreuth/Germany
-## Copyright 1999-2022 by Walter Dörwald
+## Copyright 1999-2026 by LivingLogic AG, Bayreuth/Germany
+## Copyright 1999-2026 by Walter Dörwald
 ##
 ## All Rights Reserved
 ##
@@ -34,7 +34,7 @@ This package contains the following scripts:
 	:program:`udiff` is an URL-enabled version of the :command:`diff` command
 	for showing differences between two files or directories.
 
-These scripts can either be called via Pythons :option:`-m` option:
+These scripts can either be called via Pythons ``-m`` option:
 
 .. sourcecode:: console
 

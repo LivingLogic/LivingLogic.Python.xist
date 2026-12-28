@@ -28,12 +28,15 @@ XIST also includes the following modules and packages:
 
 	There are implementations for Python, Java and Javascript.
 
-*	:mod:`ll.orasql` provides utilities for working with cx_Oracle_:
+*	:mod:`ll.orasql` provides utilities for working with oracledb_:
 
 	-	It allows calling functions and procedures with keyword arguments.
 
 	-	Query results will be put into :class:`~ll.orasql.Record` objects,
 		where database fields are accessible as object attributes.
+
+	-	Queries can be passed as t-strings, where each interpolated value will
+		be passed to the database as a bind parameter.
 
 	-	The :class:`~ll.orasql.Connection` class provides methods for iterating
 		through the database metadata.
@@ -41,7 +44,14 @@ XIST also includes the following modules and packages:
 	-	Importing the modules adds support for URLs with the scheme ``oracle`` to
 		:mod:`ll.url`.
 
-	.. _cx_Oracle: https://oracle.github.io/python-cx_Oracle/
+	.. _oracledb: https://oracle.github.io/python-oracledb/
+
+*	:mod:`ll.vsql` provides a way to build Oracle SQL queries safely and
+	dynamically using UL4 expressions. Instead of manually concatenating strings,
+	you can express query logic with vSQL (a variant of UL4), which is then
+	compiled into proper SQL. This approach eliminates the risky parts of query
+	construction, effectively preventing SQL injection attacks, while offering
+	the expressive power of an ORM without the overhead.
 
 *	:mod:`ll.make` is an object oriented make replacement. Like make it allows
 	you to specify dependencies between files and actions to be executed
@@ -108,17 +118,6 @@ Source
 Sourcecode is available on GitHub_.
 
 .. _GitHub: https://github.com/LivingLogic/LivingLogic.Python.xist
-
-
-Mailing lists
--------------
-
-A discussion mailing list is available. For more info go to
-https://mail.livinglogic.de/mailman/listinfo/xist-discuss. You can subscribe
-from these webpages as well as read the mailing list archives.
-
-An announcement mailing list is available too. For info go to
-https://mail.livinglogic.de/mailman/listinfo/xist-announce
 
 
 Author

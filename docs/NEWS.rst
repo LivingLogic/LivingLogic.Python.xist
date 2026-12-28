@@ -8,7 +8,598 @@ of XIST. For a description of how to update your code to each versions of XIST
 see :ref:`MIGRATION`.
 
 
-Changes in HEAD (released 2022-08-??)
+Changes in 5.95.2 (released 2026-12-22)
+---------------------------------------
+
+*	When a vSQL expression is invalid because one of its subexpressions is,
+	the exception now reports the innermost invalid subexpression. Before an
+	attribute access, method call, slice or operator overwrote the error of its
+	operands with its own (so e.g. ``r.name.upper()`` with an unknown variable
+	``r`` was reported as an unknown attribute ``name`` instead of as the
+	unknown field ``r``).
+
+
+Changes in 5.95.1 (released 2026-12-22)
+---------------------------------------
+
+*	A UL4 ``<?render?>`` tag that isn't the first thing in its line no longer
+	outputs the indentations of the ``<?render?>`` tags that are currently
+	executing in front of the output of the rendered template (i.e. in the
+	middle of the line). Only the following lines of this output are indented.
+
+
+Changes in 5.95 (released 2026-12-22)
+-------------------------------------
+
+*	Added the UL4 function ``super(obj)``, which gives a template that
+	overrides another template access to the overridden one. Objects support
+	this by implementing the method :meth:`ul4_super` (see :ref:`UL4_Super`).
+
+*	The detail text that :class:`ll.taskswarm.Swarm` shows in the iTerm2
+	session status is now a single line and comes from the new method
+	:meth:`~ll.taskswarm.Swarm.format_session_status`, which can be
+	overwritten in a subclass.
+
+
+Changes in 5.94 (released 2026-11-18)
+-------------------------------------
+
+*	:meth:`ll.vsql.Query.orderby_vsql` now supports expressions of type
+	``CLOB`` in Oracle queries too. As Oracle can't sort by ``CLOB`` values,
+	a prefix of the value is used for sorting instead.
+
+
+Changes in 5.93 (released 2026-11-09)
+-------------------------------------
+
+*	Fixed typo in name for class :class:`ll.xist.vsql.VSQLAggregationError`.
+
+*	The C extension modules :mod:`ll._ansistyle`, :mod:`ll._misc`,
+	:mod:`ll._xml_codec` and :mod:`ll.xist.sgmlop` can now be imported in
+	subinterpreters that have their own GIL (see :pep:`684` and
+	:mod:`concurrent.interpreters`). Previously importing any of them in a
+	subinterpreter failed with an :exc:`ImportError`. Note that this doesn't
+	apply to the modules compiled by Cython when XIST is installed with
+	``LL_USE_CYTHON`` (:mod:`ll.misc`, :mod:`ll.url` and :mod:`ll.xist.parse`),
+	as Cython's support for subinterpreters is still incomplete (see the
+	comment in ``setup.py``). To use XIST in subinterpreters, install it
+	without ``LL_USE_CYTHON``.
+
+*	Fixed a reference leak in :mod:`ll.xist.sgmlop`: Every string passed to a
+	callback leaked a reference.
+
+*	:class:`ll.orasql.Procedure` and :class:`ll.orasql.Function` now bind
+	instances of subclasses of :class:`str`, :class:`int`, :class:`float` etc.
+	(e.g. :class:`enum.StrEnum` members) by their base type.
+
+
+Changes in 5.92 (released 2026-09-24)
+-------------------------------------
+
+*	The new method :meth:`ll.vsql.Query.compile_vsql` compiles a vSQL
+	expression and returns the resulting SQL without adding the expression to
+	the query. The tables the expression references are joined though, so the
+	SQL can be embedded in SQL expressions added via
+	:meth:`~ll.vsql.Query.select_sql`, :meth:`~ll.vsql.Query.where_sql` etc.
+	This makes it possible to use vSQL expressions in SQL constructs that vSQL
+	has no equivalent for, e.g. a ``case`` expression that applies one of
+	several vSQL conditions depending on another column.
+
+
+Changes in 5.91 (released 2026-09-22)
+-------------------------------------
+
+*	:meth:`ll.vsql.AST.fromsource` now also accepts vSQL expressions as
+	variables (in addition to the :class:`~ll.vsql.Field` objects that
+	describe real variables). Every reference to such a variable is replaced
+	by that expression before the source is compiled, so an expression that
+	has been written for one variable can be compiled for another one. E.g. a
+	condition on a person ``p`` can be compiled for the author of a book
+	``b``::
+
+		vsql.AST.fromsource("p.lastname == 'Einstein'", b=book, p="b.author")
+
+	compiles the same expression as::
+
+		vsql.AST.fromsource("b.author.lastname == 'Einstein'", b=book)
+
+	The methods :meth:`~ll.vsql.Query.select_vsql`,
+	:meth:`~ll.vsql.Query.aggregate_vsql`, :meth:`~ll.vsql.Query.where_vsql`,
+	:meth:`~ll.vsql.Query.groupby_vsql` and :meth:`~ll.vsql.Query.orderby_vsql`
+	accept such variables as keyword arguments for the expression they add::
+
+		q.where_vsql("p.lastname == 'Einstein'", p="b.author")
+
+	Such a variable is only available in that expression and replaces a
+	variable of the query with the same name there. The expression for such
+	a variable can only reference the real variables (referencing another
+	replacement variable raises a :exc:`ll.vsql.VSQLReplacementVariableError`).
+
+*	:meth:`ll.vsql.Query.from_vsql` now accepts an attribute path (e.g.
+	``"b.author"``) in addition to the name of a query variable, and returns
+	the alias of the table for an already joined field too. This makes it
+	possible to add SQL conditions (via :meth:`~ll.vsql.Query.where_sql`) on
+	the tables that vSQL expressions join.
+
+*	Fixed the source code that :meth:`ll.vsql.AST.source` reconstructs for a
+	parenthesized method or function call that is used in a further call, e.g.
+	``(a.upper()).lower()``: The opening parenthesis was lost and the rest of
+	the source was shifted by one character. Only the source (used in SQL
+	comments and error messages) was affected, not the generated SQL.
+
+
+Changes in 5.90.2 (released 2026-09-18)
+---------------------------------------
+
+*	Fixed a long standing regression in the UL4 tag ``<?renderblocks?>`` that was
+	introduced in XIST 5.56 together with the support for global variables:
+	Local templates defined inside the ``<?renderblocks?>`` body only saw the
+	variables defined inside the body itself (and the global variables), but
+	not the local variables or parameters of the enclosing template.
+
+
+Changes in 5.90.1 (released 2026-09-17)
+---------------------------------------
+
+*	Fixed cursor positioning for in-place output of running taskswarms.
+
+
+Changes in 5.90 (released 2026-09-15)
+-------------------------------------
+
+*	XIST now requires oracledb_ 26.0.0 or later.
+
+*	Since oracledb_ 26.0.0 supports t-strings in :meth:`Cursor.execute` itself
+	(with the format specs ``q`` and ``l`` working like they did in XIST, and
+	the additional format spec ``i`` for SQL identifiers), the t-string support
+	has been removed from :meth:`ll.orasql.Cursor.execute`. See
+	:ref:`MIGRATION` for the one incompatible detail.
+
+*	oracledb_ 26.0.0 no longer accepts :class:`str` or :class:`bytes` values
+	for bind variables of type ``CLOB`` or ``BLOB``. :mod:`ll.orasql` (when
+	calling procedures and functions with large string arguments or
+	:class:`bytes` arguments) and :mod:`ll.pysql` (when passing such arguments
+	to ``procedure()`` and ``sql()`` commands) now create temporary LOBs via
+	:meth:`Connection.createlob` instead.
+
+	.. _oracledb: https://oracle.github.io/python-oracledb/
+
+*	The new module :mod:`ll.iterm2` contains functions for working with the
+	terminal emulator iTerm2_: :func:`~ll.iterm2.running_in_iterm2` detects
+	whether the program runs inside iTerm2, and there are functions that
+	return the escape sequences for setting the session status, the tab and
+	window title, the badge and for posting notifications. For each of those
+	there's also a ``set_*`` variant that writes the sequence directly to the
+	controlling terminal (and does nothing when not running in iTerm2).
+
+	.. _iTerm2: https://iterm2.com/
+
+*	The new module :mod:`ll.taskswarm` executes tasks in parallel processes
+	(via :mod:`multiprocessing`). Tasks are submitted to a
+	:class:`~ll.taskswarm.Swarm` inside a ``with`` block and executed when the
+	block is exited. A running task can itself submit new tasks to the swarm
+	(e.g. a task that walks a directory can submit one task for each file it
+	finds), so the total number of tasks doesn't have to be known in advance.
+	Log messages and task names can be t-strings: the values are formatted
+	(and colored) by the swarm according to their type, and a format spec
+	like ``{name:schema}`` selects a ``format_schema`` method of the swarm
+	(sub)class for values whose type is ambiguous. The progress is shown on
+	the terminal (either as a continuous log or updated in place, one line
+	per process) and in the iTerm2 session status.
+
+
+Changes in 5.89 (released 2026-08-17)
+-------------------------------------
+
+*	:mod:`ll.vsql` now supports PostgreSQL in addition to Oracle. Which of the
+	two SQL dialects gets generated is determined by the class used for building
+	the query: :class:`ll.vsql.OracleQuery` or :class:`ll.vsql.PostgresQuery`.
+	:class:`ll.vsql.Query` itself is abstract now and can no longer be
+	instantiated directly, so::
+
+		q = vsql.Query()
+
+	has to be changed to::
+
+		q = vsql.OracleQuery()
+
+	If you only have a :class:`ll.vsql.DBType` at hand,
+	:meth:`ll.vsql.Query.fordbtype` will return the appropriate class.
+
+*	Added the attribute :attr:`ll.vsql.Field.description` which isn't used anywhere
+	but can be used by external tools for documentation.
+
+*	The vSQL type ``NULLSET`` is now part of the ``ANY`` type group (as
+	``NULLLIST`` has always been), so it can now be combined with all other
+	types in ``==``, ``!=``, ``is``, ``is not``, ``not``, ``bool()``,
+	``A if cond else B`` etc.
+
+*	Fixed the vSQL grammar rules for ``STR.split(None)`` and
+	``CLOB.split(None)``: the generated SQL passed ``null`` instead of the
+	string object to the split function, so the result was always empty.
+
+*	Fixed a typo in :mod:`ll.vsql` (``DataType.NULSET``) that broke the check
+	whether a ``NULLSET`` value can be used where a specific set type is
+	required.
+
+*	Changed the color factory method :meth:`ll.color.Color.fromrgb` (through
+	which :meth:`ll.color.Color.fromhsv`, :meth:`ll.color.Color.fromhls` and the
+	UL4 function ``rgb()`` work too) and the blending operator
+	:meth:`ll.color.Color.__mod__` to round float values to their final integer
+	value instead of truncating them since this matches what browsers do for the
+	CSS color blending algorithm.
+
+
+Changes in 5.88 (released 2026-07-28)
+-------------------------------------
+
+*	:class:`vsql.Query` now supports interpolated values in the vSQL snippets,
+	i.e. now you can do::
+
+		import datetime
+		from ll import vsql
+		q = vsql.Query()
+
+		string1 = "foo"
+		string2 = "bar"
+		now = datetime.datetime.now()
+
+		# Define the expression we want
+		q.select_vsql(t"({string1}.upper() + {string2}.lower())[:3]")
+		q.select_vsql(t"{now} + years(3)")
+
+		# Output the SQL query
+		print(list(q.sqlsource()))
+
+	This outputs::
+
+		['select\n\tvsqlimpl_pkg.slice_str((upper(',
+		 Interpolation('foo', 'value', None, ''),
+		 ' /* p1 */) || lower(',
+		 Interpolation('bar', 'value', None, ''),
+		 ' /* p2 */)), null, 3),\n\tvsqlimpl_pkg.add_datetime_months(',
+		 Interpolation(datetime.datetime(2026, 7, 28, 19, 2, 51, 610021), 'value', None, ''),
+		 ' /* p1 */, (12 * 3))\nfrom\n\tdual\n']
+
+	This t-string is directly supported by :meth:`ll.orasql.Cursor.execute`.
+
+*	Fixed a bug in the check for duplicate aliases in
+	:meth:`ll.vsql.Query.from_sql`.
+
+*	Use the "official" function :func:`oracledb.enquote_literal` for formatting
+	Oracle SQL literals in :func:`ll.orasql.sqlliteral`.
+
+
+Changes in 5.87 (released 2026-06-11)
+-------------------------------------
+
+*	The format specifier that is used for embeddding literal SQL into t-strings
+	for :meth:`ll.orasql.Cursor.execute` has been changed from ``l`` to ``q``
+	(this matches what :mod:`psycopg` uses).
+
+*	The format specifier ``l`` now embeds the values as the appropriate SQL
+	literal so ::
+
+		cursor.execute(t"select * from person where lastname = {'Doe':l}")
+
+	is equivalent to ::
+
+		cursor.execute("select * from person where lastname = 'Doe'")
+
+	(without using a bind variable).
+
+*	:meth:`ll.orasql.Cursor.execute` now supports recursive t-strings. I.e.
+	interpolations whose value itself is a t-string will be interpreted
+	recursively. As with other literal interpolations, this only happens when
+	the format spec ``q`` (and no conversion) is used, so ::
+
+		name = "Doe"
+		condition = t"lastname = {name}"
+		cursor.execute(t"select * from person where {condition:q}")
+
+	is equivalent to ::
+
+		name = "Doe"
+		cursor.execute(
+			"select * from person where lastname = :p1",
+			p1=name
+		)
+
+*	:mod:`ll.vsql` has been updated to support t-strings for the "raw SQL" parts
+	of queries.
+
+
+Changes in 5.86 (released 2026-06-02)
+-------------------------------------
+
+*	:meth:`ll.orasql.Cursor.execute` now supports t-strings. Each interpolated
+	value in the t-string will be passed to the database as a bind parameter,
+	so e.g. ::
+
+		cursor.execute(t"select * from person where firstname = {name}")
+
+	is safe from SQL injection. With the format spec ``l`` the value will
+	instead be embedded literally into the SQL statement (e.g.
+	``t"select * from {tablename:l}"``).
+
+*	Since we're using t-strings Python 3.14 is required now.
+
+
+Changes in 5.85 (released 2026-05-20)
+-------------------------------------
+
+*	Added :attr:`ll.sisyphus.Job.smtpstarttls` (and the corresponding
+	command line option ``--smtpstarttls``) for upgrading the SMTP
+	connection to TLS via ``STARTTLS`` before logging in. This is required
+	by SMTP servers that only advertise the ``AUTH`` extension after the
+	connection has been upgraded to TLS (e.g. on the submission port 587).
+
+
+Changes in 5.84 (released 2026-03-30)
+-------------------------------------
+
+*	Fixed the vSQL comparison operators ``>``, ``>=``, ``<`` and ``>=`` to return
+	``null`` when exactly one of the operands is ``null``.
+
+*	Fixed the vSQL function ``bool(BOOL)`` to return ``0`` when ``null`` is passed.
+
+
+
+Changes in 5.83 (released 2026-02-05)
+-------------------------------------
+
+*	Added :attr:`ll.sisyphus.Job.smtpclass` for specifying how to connect to the
+	SMTP server for sending the email report.
+
+
+Changes in 5.82.2 (released 2025-12-09)
+---------------------------------------
+
+*	Fixed a bug in :meth:`ll.vsql.Query.SQLOrderByExpr.sqlsource` and
+	:meth:`ll.vsql.Query.VSQLOrderByExpr.sqlsource`.
+
+
+Changes in 5.82.1 (released 2025-12-08)
+---------------------------------------
+
+*	Fixed a bug in :meth:`ll.vsql.Query.select_sql`.
+
+
+Changes in 5.82 (released 2025-12-01)
+-------------------------------------
+
+*	XIST now works again with Python 3.13.
+
+*	The argument order for :meth:`ll.vsql.Query.select_sql` and
+	:meth:`ll.vsql.Query.from_sql` has changed to match the Java implementation.
+
+*	:mod:`ll.vsql` now supports aggregated queries (i.e. ``group by`` and the
+	aggregating functions ``count()``, ``min()``, ``max()`` and ``sum()``. For
+	this the methods :meth:`ll.vsql.Query.aggegate_vsql`,
+	:meth:`ll.vsql.Query.aggegate_sql`, :meth:`ll.vsql.Query.groupby_vsql`,
+	and :meth:`ll.vsql.Query.groupby_sql` have been added.
+
+*	All methods in :class:`ll.vsql.Query` that accept vSQL expressions now
+	support comments.
+
+*	The method :meth:`ll.vsql.Query.register_vsql` has been renamed to
+	:meth:`ll.vsql.Query.from_vsql`.
+
+*	Methods of :class:`ll.vsql.Query` that returned the query object before
+	now return the newly registered expression objects.
+
+
+Changes in 5.81 (released 2025-11-21)
+-------------------------------------
+
+*	XIST requires Python 3.14 now.
+
+*	:mod:`ll.vsql` has been added. This module provides a way to build Oracle
+	SQL queries safely and dynamically using UL4 expressions. Instead of manually
+	concatenating strings, you can express query logic with vSQL (a variant of
+	UL4), which is then compiled into proper SQL. This approach eliminates the
+	risky parts of query construction, effectively preventing SQL injection
+	attacks, while offering the expressive power of an ORM without the overhead.
+
+*	The functions :func:`ll.misc.notifystart` and :func:`ll.misc.notifyfinish`
+	no longer assume :program:`terminal-notifier` to be in :file:`/usr/local/lib`.
+	Instead :program:`terminal-notifier` must be available on the path.
+	(It is still possible to specify another command via the environment
+	variable :envvar:`LL_MISC_NOTIFY`).
+
+*	:mod:`ll.sisyphus` now uses :meth:`pathlib.Path.lstat` for checking links
+	instead of :meth:`pathlib.Path.stat` (which checked the wrong file).
+
+*	When deleting files :mod:`ll.sisyphus` now calls :meth:`pathlib.Path.unlink`
+	with ``missing_ok=True`` to avoid problems with files that have been deleted
+	in the meantime.
+
+*	Update detection of OUT variables for Postgres in :mod:`ll.pysql`.
+
+
+Changes in 5.80.1 (released 2025-07-22)
+---------------------------------------
+
+*	Fixed a bug in :meth:`ll.ul4c.BoundTemplate.renders_with_globals`.
+
+
+Changes in 5.80 (released 2025-07-14)
+-------------------------------------
+
+*	Added the following methods to UL4s string type: ``isdigit``,
+	``isasciidigit``, ``removeprefix`` and ``removesuffix``.
+
+*	:meth:`ll.orasql.create_pool` and :meth:`ll.orasql.ConnectionPool` now
+	support an argument ``module`` that sets Oracle's session attribute
+	``module``.
+
+
+Changes in 5.79 (released 2025-04-11)
+-------------------------------------
+
+*	Added arguments ``--oracle_thick`` and ``--oracle_config_dir`` to the
+	``rul4`` script.
+
+*	Added arguments ``--thick`` and ``--config_dir`` to all other scripts that
+	use :mod:`ll.orasql`.
+
+*	Added a class :class:`ll.orasql.Dependencies` that fetches all database
+	ependencies once to speed up multiple calls to
+	:class:`ll.orasql.SchemaObject.references`,
+	:class:`ll.orasql.SchemaObject.referencedby`,
+	:class:`ll.orasql.SchemaObject.referencesall` and
+	:class:`ll.orasql.SchemaObject.referencedbyall`.
+	This is used autoamatically in :class:`ll.orasql.Connection.objects`.
+
+
+Changes in 5.78 (released 2025-03-17)
+-------------------------------------
+
+*	CSS output of colors with an alpha channel now no longer uses the
+	``rgba(...)`` syntax, but the more compact ``#rgba`` or ``#rrggbbaa``
+	format.
+
+*	Fixed a bug in :meth:`ll.xist.css.CSSHasAttributeSelector`: The check
+	was using a non-existant method :meth:`ll.xist.xsc.Attrs.has`.
+
+*	:mod:`ll.orasql.Connection` has been changed to automatically include
+	the running script in ``module`` instead of ``clientinfo`` or ```program``.
+	Pass ``module=None`` to get :mod:`oracledb`\s default behaviour.
+
+*	:func:`repr` output of UL4 ASTs has been simplified and shortened.
+
+*	Added a method :meth:`ll.ul4c.AST.walkpaths` for iterating through UL4
+	syntax trees.
+
+
+Changes in 5.77 (released 2024-11-13)
+-------------------------------------
+
+*	The code has been updated to use ``X | Y`` for union types in some type
+	annotations, so Python 3.10 is required now.
+
+*	:mod:`ll.orasql` has been updated to use :mod:`oracledb`.
+
+*	Instead of ``clientinfo`` :mod:`ll.orasql` now automatically includes
+	the running script in ``program``. If you don't want that (for example
+	when the path includes characters that are not allowed, so you get
+	``DPY-3029``), pass ``program=None`` (or your own custom value).
+
+*	The SQL output by :meth:`ll.orasql.Job.dropsql` now includes the argument
+	``p_force=>true``, so a job can be dropped even if it is currently running.
+
+*	UL4 gained the type ``operator.itemgetter``.
+
+
+Changes in 5.76 (released 2024-07-08)
+-------------------------------------
+
+*	Fixed a bug in UL4 where calling the ``renders`` method during calls
+	in a ``renderx`` tag resulted in the output being escaped twice.
+
+	To fix this problem, the output infrastructure for UL4 (which was using
+	generators before) has been switched to a stream API.
+
+*	:program:`orafind` now supports table and column names with "fancy"
+	characters by quoting names when generating queries.
+
+
+Changes in 5.75.1 (released 2024-04-11)
+---------------------------------------
+
+*	Added support for the HTML pseudo class ``:disabled`` to
+	:func:`ll.xist.css.applystylesheets`. Now the following works::
+
+		>>> from ll.xist.ns import html
+		>>> from ll.xist import css
+		>>> e = html.html(
+		...		html.style('''
+		...			button {color: blue;}
+		...			button:disabled {color: red;}
+		...			'''),
+		...		html.button('gurk', disabled=True)
+		...	)
+		...
+		>>> css.applystylesheets(e)
+		>>> e.string()
+		'<html><button disabled="disabled" style="color: red">gurk</button></html>'
+
+
+Changes in 5.75 (released 2023-11-21)
+-------------------------------------
+
+*	In UL4 ``<?doc?>`` and ``<?note?>`` can now be nested, and otherwise can
+	contain anything up to the matching ``<?end doc?>`` or ``<?end note?>`` tag,
+	but only if the initial ``<?doc?>`` or ``<?note?>`` tag contains only
+	whitespace (e.g. ``<?doc    ?>`` etc.). This makes it possible to have source
+	code examples in ``<?doc?>`` or ``<?note?>`` tags.
+
+*	Added a new class :class:`BoundTemplate` to :mod:`ll.ul4c`: This is an UL4
+	template bound to an object.
+
+	Calling or rendering a :class:`BoundTemplate` instance passes the object
+	to which the template is bound as the first positional argument.
+
+*	Add attribute ``namespace`` to UL4 templates.
+
+*	Add method ``timestamp`` to UL4 type ``datetime``.
+
+*	The UL4 function ``getattr`` now returns an ``UndefinedKey`` object when
+	accessing an undefined attribute and no default value is passed.
+
+*	The result of calling ``dir()`` on an object in UL4 can now be customized
+	by implementing ``ul4_dir()``.
+
+*	Updated UL4 and UL4ON test infrastructure to work around problems with gradle.
+
+*	Replace a check for the ElementTree method :meth:`getchildren` with a check
+	for :meth:`findall` in :func:`xml2xsc.iterpath` since :meth:`getchildren`
+	has been removed in Python 3.9.
+
+*	Copied the implementation of :func:`cgi.parse_header` to :mod:`ll.misc`
+	since :func:`cgi.parse_header` will be deprecated in Python 3.13.
+	(:func:`cgi.parse_header` is used by :mod:`ll.url`, :mod:`ll.xist.ns.html`
+	and :mod:`ll.xist.ns.jsp`).
+
+
+Changes in 5.74 (released 2023-03-01)
+-------------------------------------
+
+*	Fixed handling of the ``cond`` attribute in the PySQL command ``commit``
+	and ``rollback``.
+
+*	Bumped required :mod:`cssutils` version to at least 2.6.0.
+
+*	:mod:`ll.xist.css` now ignores the CSS pseudo classes ``:valid`` and
+	``:invalid``.
+
+*	Since the Java and Javascript versions of UL4 now supports ``format(float)``
+	this is now checked by the tests.
+
+*	The UL4 function ``format(float)`` now honors the specified language and uses
+	the correct decimal separator.
+
+*	Running the UL4 tests for Java now is done via Gradle, so the tests no
+	longer require Java UL4 and all its dependencies on the ``CLASSPATH``.
+	(Instead a full Java UL4 checkout is required in
+	``~/checkouts/LivingLogic.Java.ul4``.)
+
+
+Changes in 5.73.2 (released 2022-08-16)
+---------------------------------------
+
+*	Fixed handing of the CSS selectors ``:nth-child(odd)`` and
+	``:nth-child(even)`` in :func:`ll.xist.css.selector`.
+
+
+Changes in 5.73.1 (released 2022-08-10)
+---------------------------------------
+
+*	Fixed handling of the PySQL variable ``connection`` on ``connect`` and
+	``disconnect`` calls.
+
+
+Changes in 5.73 (released 2022-08-10)
 -------------------------------------
 
 *	:mod:`ll.pysql` now supports Postgres. To connect to a Postgres database
@@ -60,6 +651,7 @@ Changes in 5.72 (released 2022-08-04)
 
 *	:class:`ll.ul4c.TextAST` objects now always store the final text string
 	instead of slicing it from the source code on every call.
+
 *	UL4 AST classes store source offsets in the UL4ON dump now as two
 	:class:`int`\s instead of a :class:`slice` object. The Java and Javascript
 	implementations directly use these two ints instead of converting them to
@@ -469,7 +1061,7 @@ Changes in 5.57 (released 2020-04-14)
 	to multiple strings or streams that nonetheless keep the state for the
 	encoding/decoding machinery.
 
-*	UL4ON functionality is now available to UL4 template in a ``ul4on`` "module".
+*	UL4ON functionality is now available to UL4 templates in a ``ul4on`` "module".
 	This module provides the functions/types ``loads``, ``dumps``, ``Decoder``
 	and ``Encoder``.
 

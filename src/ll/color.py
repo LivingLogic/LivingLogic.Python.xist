@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 # cython: language_level=3, always_allow_keywords=True
 
-## Copyright 2004-2022 by LivingLogic AG, Bayreuth/Germany
-## Copyright 2004-2022 by Walter Dörwald
+## Copyright 2004-2026 by LivingLogic AG, Bayreuth/Germany
+## Copyright 2004-2026 by Walter Dörwald
 ##
 ## All Rights Reserved
 ##
@@ -20,8 +20,7 @@ from ll import ul4c
 
 
 from typing import *
-OptStr = Optional[str]
-Number = Union[int, float]
+Number = int | float
 
 
 __docformat__ = "reStructuredText"
@@ -115,7 +114,8 @@ class Color(tuple):
 		``r``, ``g``, ``b`` and ``a``. All values will be clipped to the range
 		[0; 1].
 		"""
-		return cls(255*r, 255*g, 255*b, 255*a)
+		# Round half up (``round()`` would round half to even)
+		return cls(255*r + 0.5, 255*g + 0.5, 255*b + 0.5, 255*a + 0.5)
 
 	@classmethod
 	def fromhsv(cls, h:Number, s:Number, v:Number, a:Number=1.0) -> "Color":
@@ -150,7 +150,9 @@ class Color(tuple):
 		``self`` formatted as a CSS color string.
 		"""
 		if self[3] != 0xff:
-			return f"rgba({self[0]},{self[1]},{self[2]},{self[3]/255.:.3f})"
+			s = f"#{self[0]:02x}{self[1]:02x}{self[2]:02x}{self[3]:02x}"
+			if s[1] == s[2] and s[3] == s[4] and s[5] == s[6] and s[7] == s[8]:
+				s = f"#{s[1]}{s[3]}{s[5]}{s[7]}"
 		else:
 			s = f"#{self[0]:02x}{self[1]:02x}{self[2]:02x}"
 			if s[1] == s[2] and s[3] == s[4] and s[5] == s[6]:
@@ -410,7 +412,7 @@ class Color(tuple):
 		Blends ``self`` with the background color ``other`` according to the
 		`CSS specification`__
 
-		__ https://www.w3.org/TR/2013/WD-compositing-1-20131010/#simplealphacompositing
+		__ https://www.w3.org/TR/compositing-1/#simplealphacompositing
 		"""
 		# Scale our values to the range [0, 1]
 		rt = self[0]/255.
@@ -446,11 +448,11 @@ class Color(tuple):
 			gf /= af
 			bf /= af
 
-		# Scale back to [0, 255]
-		r = int(255*rf)
-		g = int(255*gf)
-		b = int(255*bf)
-		a = int(255*af)
+		# Scale back to [0, 255], rounding half up like the browsers do
+		r = int(255*rf + 0.5)
+		g = int(255*gf + 0.5)
+		b = int(255*bf + 0.5)
+		a = int(255*af + 0.5)
 
 		# create final color
 		return self.__class__(r, g, b, a)
@@ -510,7 +512,7 @@ csscolors = {
 
 _missing = object()
 
-def css(value:str, default:OptStr=_missing, /) -> "Color":
+def css(value:str, default:str|None=_missing, /) -> "Color":
 	"""
 	Create a :class:`Color` object from the CSS__ color string ``value`` via
 	:meth:`Color.fromcss`.

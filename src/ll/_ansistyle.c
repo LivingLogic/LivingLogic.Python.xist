@@ -1,6 +1,6 @@
 /*
-** Copyright 1999-2022 by LivingLogic AG, Bayreuth, Germany.
-** Copyright 1999-2022 by Walter Dörwald
+** Copyright 1999-2026 by LivingLogic AG, Bayreuth, Germany.
+** Copyright 1999-2026 by Walter Dörwald
 **
 ** All Rights Reserved
 **
@@ -88,7 +88,7 @@ static PyObject *_switchcolor(PyObject *self, PyObject *args)
 
 		return PyUnicode_FromStringAndSize(buffer, p-buffer);
 	}
-	return PyUnicode_FromStringAndSize(NULL, 0);
+	return PyUnicode_New(0, 0);
 }
 
 
@@ -106,20 +106,22 @@ static char module__doc__[] = PyDoc_STR(
 	"This module contains the function switchcolor()."
 );
 
-static struct PyModuleDef _ansistylemodule = {
+static PyModuleDef_Slot _ansistyle_slots[] = {
+	{Py_mod_multiple_interpreters, Py_MOD_PER_INTERPRETER_GIL_SUPPORTED},
+	{0, NULL}
+};
+
+static struct PyModuleDef _ansistyle_module = {
 	PyModuleDef_HEAD_INIT,
-	"_ansistyle",
-	module__doc__, /* module doc */
-	0,
-	_functions,
-	NULL,
-	NULL,
-	NULL,
-	NULL
+	.m_name = "_ansistyle",
+	.m_doc = module__doc__, /* module doc */
+	.m_size = 0,
+	.m_methods = _functions,
+	.m_slots = _ansistyle_slots
 };
 
 PyMODINIT_FUNC
 PyInit__ansistyle(void)
 {
-	return PyModuleDef_Init(&_ansistylemodule);
+	return PyModuleDef_Init(&_ansistyle_module);
 }

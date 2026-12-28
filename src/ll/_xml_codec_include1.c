@@ -1,6 +1,6 @@
 /*
-** Copyright 2007-2022 by LivingLogic AG, Bayreuth/Germany
-** Copyright 2007-2022 by Walter Dörwald
+** Copyright 2007-2026 by LivingLogic AG, Bayreuth/Germany
+** Copyright 2007-2026 by Walter Dörwald
 **
 ** All Rights Reserved
 **

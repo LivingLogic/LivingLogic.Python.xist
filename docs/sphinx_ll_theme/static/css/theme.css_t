@@ -231,7 +231,6 @@ mark
 	font-style:italic;
 	font-weight:bold;
 }
-
 pre,
 code,
 .rst-content tt,
@@ -240,6 +239,16 @@ kbd,
 samp
 {
 	font-family: "Source Code Pro", "Courier New", Courier, monospace;
+	background-color: #0001;
+	border-radius: 0.5em;
+}
+
+code,
+.rst-content code,
+kbd,
+samp
+{
+	padding: 1px 0.3em;
 }
 
 pre
@@ -1522,6 +1531,11 @@ aside .breadcrumbs
 		display: none;
 	}
 
+	nav.ll-main.shift
+	{
+		display: block;
+	}
+
 	.wy-nav-content-wrap.shift
 	{
 		width: 15%;
@@ -1607,22 +1621,25 @@ aside .breadcrumbs
 	font-family: "Soure Code Pro", monospace;
 	display: block;
 	overflow: auto;
+	tab-size: 3;
+	-moz-tab-size: 3;
 }
 .rst-content pre.literal-block,
 .rst-content div[class^='highlight']
 {
-	border: 1px solid var(--rule-color-fg);
 	overflow-x: auto;
 	margin: {{theme_vertical_spacing}} 0;
 	border-radius: 0.5rem;
-	background-color: rgba(255, 255, 255, 0.66);
+	background-color: #0006;
+	tab-size: 3;
+	-moz-tab-size: 3;
 }
 .rst-content pre.literal-block div[class^='highlight'],
 .rst-content div[class^='highlight'] div[class^='highlight']
 {
-	padding:0px;
-	border:none;
-	margin:0;
+	padding: 0px;
+	border: none;
+	margin: 0;
 }
 .rst-content div[class^='highlight'] td.code{width:100%}
 
@@ -2075,11 +2092,21 @@ dt em
 		background-color: #cc61;
 	}
 
+	pre,
+	code,
+	.rst-content tt,
+	.rst-content code,
+	kbd,
+	samp
+	{
+		background-color: #0006;
+	}
+
 	.rst-content pre.literal-block,
 	.rst-content div[class^="highlight"]
 	{
 		border-color: var(--rule-color-fg);
-		background-color: #ffffff03;
+		background-color: #0006;
 	}
 
 	main dl dt .classifier

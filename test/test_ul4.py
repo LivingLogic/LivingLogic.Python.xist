@@ -2,15 +2,15 @@
 # -*- coding: utf-8 -*-
 # cython: language_level=3, always_allow_keywords=True
 
-## Copyright 2009-2022 by LivingLogic AG, Bayreuth/Germany
-## Copyright 2009-2022 by Walter Dörwald
+## Copyright 2009-2026 by LivingLogic AG, Bayreuth/Germany
+## Copyright 2009-2026 by Walter Dörwald
 ##
 ## All Rights Reserved
 ##
 ## See ll/xist/__init__.py for the license
 
 
-import sys, os, re, io, tempfile, subprocess, codecs, datetime, math
+import sys, os, re, io, tempfile, subprocess, codecs, datetime, math, textwrap, pathlib
 from collections import abc
 
 import pytest
@@ -79,6 +79,56 @@ class PseudoList(abc.Sequence):
 		return len(self.list)
 
 
+class ObjectWithTemplate:
+	def __init__(self, attr, **kwargs):
+		self.attr = attr
+		self.templates = kwargs
+
+	def ul4_getattr(self, name):
+		if name == "attr":
+			return self.attr
+		elif name.startswith("t_") and name[2:] in self.templates:
+			return ul4c.BoundTemplate(self, self.templates[name[2:]])
+		raise AttributeError(name)
+
+
+@ul4on.register("de.livinglogic.ul4.test.objectwithsuper")
+class ObjectWithSuper:
+	"""
+	An object that searches for its templates in a list of templates.
+
+	The first template with the requested name wins. The view for ``super``
+	only searches behind the template that called ``super``.
+
+	To be able to pass such an object to the other UL4 implementations, it
+	can be dumped to UL4ON (the dump consists of the list of templates). The
+	counterparts that implement the same logic are the class
+	``com.livinglogic.ul4.Tester.ObjectWithSuper`` for Java and the class
+	``ObjectWithSuper`` in :attr:`TemplateJavascript.prelude` for Javascript.
+	"""
+
+	def __init__(self, *templates, self_=None, start=0):
+		self.self = self_ if self_ is not None else self
+		self.templates = templates
+		self.start = start
+
+	def ul4ondump(self, encoder):
+		encoder.dump(list(self.templates))
+
+	def ul4onload(self, decoder):
+		self.templates = tuple(decoder.load())
+
+	def ul4_getattr(self, name):
+		if name.startswith("t_"):
+			for template in self.templates[self.start:]:
+				if template.name == name[2:]:
+					return ul4c.BoundTemplate(self.self, template)
+		raise AttributeError(name)
+
+	def ul4_super(self, template):
+		return ObjectWithSuper(*self.templates, self_=self.self, start=self.templates.index(template) + 1)
+
+
 class TemplatePython:
 	def __init__(self, source, name=None, whitespace="keep", signature=None):
 		self.source = source
@@ -90,17 +140,21 @@ class TemplatePython:
 	def maketemplate(self):
 		return ul4c.Template(self.source, name=self.name, whitespace=self.whitespace, signature=self.signature)
 
-	def render(self, *args, **kwargs):
-		return "".join(self.template.render(*args, **kwargs))
+	def render(self, /, *args, **kwargs):
+		stream = io.StringIO()
+		self.template.render(stream, *args, **kwargs)
+		return stream.getvalue()
 
-	def renders(self, *args, **kwargs):
+	def renders(self, /, *args, **kwargs):
 		return self.template.renders(*args, **kwargs)
 
-	def __call__(self, *args, **kwargs):
+	def __call__(self, /, *args, **kwargs):
 		return self.template(*args, **kwargs)
 
 	def render_with_globals(self, args, kwargs, globals):
-		return "".join(self.template.render_with_globals(args, kwargs, globals))
+		stream = io.StringIO()
+		self.template.render_with_globals(stream, args, kwargs, globals)
+		return stream.getvalue()
 
 	def renders_with_globals(self, args, kwargs, globals):
 		return self.template.renders_with_globals(args, kwargs, globals)
@@ -133,7 +187,10 @@ class TemplateJava:
 		self.whitespace = whitespace
 		self.signature = signature
 
-	def findexception(self, output):
+	def _indent(self, text):
+		return textwrap.indent(text, "\t\t")
+
+	def _find_exception(self, output):
 		lines = output.splitlines()
 		msg = None
 		exc = None
@@ -160,11 +217,32 @@ class TemplateJava:
 			raise exc
 
 	def run(self, data):
-		dump = ul4on.dumps(data).encode("utf-8")
-		result = subprocess.run("java com.livinglogic.ul4.Tester", input=dump, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=True)
+		dump = ul4on.dumps(data)
+		print(f"\tInput data as UL4ON dump is:\n{self._indent(dump)}")
+		dump = dump.encode("utf-8")
+		currentdir = pathlib.Path.cwd()
+		try:
+			os.chdir(pathlib.Path.home() / "checkouts/LivingLogic/Java.ul4")
+			result = subprocess.run("./gradlew -q --console=plain execute_ul4", input=dump, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=True)
+		finally:
+			os.chdir(currentdir)
+		print(f"\tReturn code is {result.returncode}")
 		# Check if we have an exception
-		self.findexception(result.stderr.decode("utf-8", "passbytes"))
-		return result.stdout.decode("utf-8", "passbytes")
+		stderr = result.stderr.decode("utf-8", "passbytes")
+		print(f"\tOutput on stderr is:\n{self._indent(stderr)}")
+		if result.returncode != 0:
+			self._find_exception(stderr)
+			if stderr:
+				# No exception found, but we still have error output,
+				# so complain anyway with the original output
+				raise ValueError(stderr)
+		stdout = result.stdout.decode("utf-8", "passbytes")
+		if stdout.startswith("hexdump:"):
+			stdout = bytes.fromhex(stdout[8:]).decode("utf-8")
+		else:
+			raise ValueError(f"unrecognizable stdout: {stdout!r}")
+		print(f"\tOutput on stdout is:\n{self._indent(stdout)}")
+		return stdout
 
 	def renders(self, *args, **kwargs):
 		data = self._makedata("renders", args, kwargs)
@@ -326,6 +404,77 @@ class TemplatePHP:
 
 
 class TemplateJavascript:
+	# Javascript source that is executed before the template is loaded.
+	# It defines the Javascript version of :class:`ObjectWithSuper`.
+	prelude = """
+		class BoundTemplate
+		{
+			constructor(self, template)
+			{
+				let [selfparam, ...params] = template.signature.paramsByPos;
+				let signature = [];
+				for (let param of params)
+				{
+					signature.push(param.name, param.type);
+					if (param.type.endsWith("="))
+						signature.push(param.defaultValue);
+				}
+				this.self = self;
+				this.selfname = selfparam.name;
+				this.template = template;
+				this.name = template.name;
+				this._ul4_signature = new ul4.Signature(...signature);
+				this._ul4_needscontext = true;
+				this._ul4_needsobject = true;
+			}
+
+			[ul4.symbols.render](context, vars)
+			{
+				this.template._renderbound(context, {[this.selfname]: this.self, ...vars});
+			}
+
+			[ul4.symbols.call](context, vars)
+			{
+				return this.template._callbound(context, {[this.selfname]: this.self, ...vars});
+			}
+		}
+
+		class ObjectWithSuper
+		{
+			constructor(self=null, start=0)
+			{
+				this.self = self !== null ? self : this;
+				this.templates = self !== null ? self.templates : [];
+				this.start = start;
+			}
+
+			[ul4.symbols.getattr](attrname)
+			{
+				if (attrname.startsWith("t_"))
+				{
+					for (let template of this.templates.slice(this.start))
+					{
+						if (template.name === attrname.slice(2))
+							return new BoundTemplate(this.self, template);
+					}
+				}
+				throw new ul4.AttributeError(this, attrname);
+			}
+
+			[ul4.symbols.super](template)
+			{
+				return new ObjectWithSuper(this.self, this.templates.indexOf(template) + 1);
+			}
+
+			ul4onload(decoder)
+			{
+				this.templates = decoder.load();
+			}
+		}
+
+		ul4.register("de.livinglogic.ul4.test.objectwithsuper", ObjectWithSuper);
+	"""
+
 	def __init__(self, source, name=None, whitespace="keep", signature=None):
 		self.source = source
 		self.name = name
@@ -343,7 +492,7 @@ class TemplateJavascript:
 		with tempfile.NamedTemporaryFile(mode="wb", suffix=".js") as f:
 			f.write(source.encode("utf-8"))
 			f.flush()
-			dir = os.path.expanduser("~/checkouts/LivingLogic.Javascript.ul4")
+			dir = os.path.expanduser("~/checkouts/LivingLogic/Javascript.ul4")
 			cmd = command.format(cmd=command, dir=dir, fn=f.name)
 			result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=True)
 		stdout = result.stdout.decode("utf-8", "passbytes")
@@ -366,6 +515,8 @@ class TemplateJavascriptV8(TemplateJavascript):
 			raise ValueError("positional arguments not supported")
 
 		return f"""
+			{self.prelude}
+
 			var template = {self.template.jssource()};
 			var vars = ul4._map2object(ul4.loads({ul4c._asjson(ul4on.dumps(kwargs))}));
 			var globals = ul4._map2object(ul4.loads({ul4c._asjson(ul4on.dumps(globals))}));
@@ -408,7 +559,9 @@ class TemplateJavascriptNode(TemplateJavascript):
 			raise ValueError("positional arguments not supported")
 
 		return f"""
-			const ul4 = require('{home}/checkouts/LivingLogic.Javascript.ul4/dist/umd/ul4');
+			const ul4 = require('{home}/checkouts/LivingLogic/Javascript.ul4/dist/umd/ul4');
+
+			{self.prelude}
 
 			var template = {self.template.jssource()};
 			var vars = ul4._map2object(ul4.loads({ul4c._asjson(ul4on.dumps(kwargs))}));
@@ -555,6 +708,7 @@ unknownkeywordargument = _make_exception_re(
 	"takes no keyword arguments",
 	"got some positional-only arguments passed as keyword arguments",
 	"'[a-zA-Z_][a-zA-Z0-9_]*' is an invalid keyword argument for [a-zA-Z_][a-zA-Z0-9_]*\\(\\)",
+	"takes at least \\d+ positional arguments? \\(\\d+ given\\)",
 )
 
 missingkeywordargument = _make_exception_re(
@@ -570,7 +724,7 @@ subscriptablemessage = _make_exception_re(
 	"object is not subscriptable",
 	"object does not support item assignment",
 	# Java
-	"com.livinglogic.ul4.ArgumentTypeMismatchException: <[\\w\\d.]+>\\[<[\\w\\d.]+>\\] not supported"
+	"UnsupportedOperationException: <[\\w\\d.]+>\\[<[\\w\\d.]+>\\] not supported"
 )
 
 indexmessage = _make_exception_re(
@@ -1166,6 +1320,7 @@ def test_ignore(T):
 	assert "" == T("<?ignore?><?if?>nix<?end?><?end for?><?end ignore?>").renders()
 	assert "" == T("<?ignore?>nix<?ignore?>nix<?end ignore?>nix<?end ignore?>").renders()
 	assert "doch" == T("<?ignore?>nix<?ignore?>nix<?end ignore?>nix<?end ignore?>doch<?ignore?>nix<?ignore?>nix<?end ignore?>nix<?end ignore?>").renders()
+	assert "" == T("<?ignore?><?doc?><?doc gurk?><?note?><?note gurk?><?end ignore?>").renders()
 
 
 @pytest.mark.ul4
@@ -1827,6 +1982,51 @@ def test_ge(T):
 
 
 @pytest.mark.ul4
+def test_str_isdigit(T):
+	t = T('<?print x.isdigit()?>')
+	assert 'True' == t.renders(x="123")
+	assert 'False' == t.renders(x="123a")
+	assert 'False' == t.renders(x="")
+	assert 'False' == t.renders(x="abc")
+	assert 'False' == t.renders(x="+123")
+	assert 'False' == t.renders(x="-123")
+	if issubclass(T, TemplatePython):
+		assert 'True' == t.renders(x="".join(chr(c) for c in range(sys.maxunicode) if chr(c).isdigit()))
+	assert 'True' == t.renders(x="\N{SUPERSCRIPT ONE}\N{SUPERSCRIPT TWO}\N{SUPERSCRIPT THREE}")
+
+
+@pytest.mark.ul4
+def test_str_isasciidigit(T):
+	t = T('<?print x.isasciidigit()?>')
+	assert 'True' == t.renders(x="123")
+	assert 'False' == t.renders(x="123a")
+	assert 'False' == t.renders(x="")
+	assert 'False' == t.renders(x="abc")
+	assert 'False' == t.renders(x="+123")
+	assert 'False' == t.renders(x="-123")
+	assert 'False' == t.renders(x="".join(chr(c) for c in range(sys.maxunicode) if chr(c).isdigit()))
+	assert 'False' == t.renders(x="\N{SUPERSCRIPT ONE}\N{SUPERSCRIPT TWO}\N{SUPERSCRIPT THREE}")
+
+
+@pytest.mark.ul4
+def test_str_removeprefix(T):
+	assert "World" == T("<?print 'Hello World'.removeprefix('Hello ')?>").renders()
+	assert "Hello World" == T("<?print 'Hello World'.removeprefix('Goodbye ')?>").renders()
+	assert "Hello World" == T("<?print 'Hello World'.removeprefix('')?>").renders()
+	assert "" == T("<?print ''.removeprefix('test')?>").renders()
+	assert "" == T("<?print ''.removeprefix('')?>").renders()
+
+
+@pytest.mark.ul4
+def test_str_removesuffix(T):
+	assert "Hello " == T("<?print 'Hello World'.removesuffix('World')?>").renders()
+	assert "Hello World" == T("<?print 'Hello World'.removesuffix(' Universe')?>").renders()
+	assert "Hello World" == T("<?print 'Hello World'.removesuffix('')?>").renders()
+	assert "" == T("<?print ''.removesuffix('test')?>").renders()
+	assert "" == T("<?print ''.removesuffix('')?>").renders()
+
+
+@pytest.mark.ul4
 def test_contains(T):
 	t = T('<?print x in y?>')
 
@@ -2469,6 +2669,10 @@ def test_function_int(T):
 	assert "0" == T("<?print int(data)?>").renders(data=False)
 	assert "42" == T("<?print int(data)?>").renders(data=42)
 	assert "4" == T("<?print int(data)?>").renders(data=4.2)
+	assert "-4" == T("<?print int(data)?>").renders(data=-4.2)
+	assert "3000000000" == T("<?print int(data)?>").renders(data=3000000000.0)
+	assert "-3000000000" == T("<?print int(data)?>").renders(data=-3000000000.5)
+	assert "100000000000000000000" == T("<?print int(data)?>").renders(data=1e20)
 	assert "42" == T("<?print int(data)?>").renders(data="42")
 	assert "66" == T("<?print int(data, 16)?>").renders(data="42")
 
@@ -2511,6 +2715,16 @@ def test_function_float(T):
 
 	with raises(unknownkeywordargument):
 		T("<?print float(x=data)?>").renders(data=42)
+
+
+@pytest.mark.ul4
+def test_module_color_str_method(T):
+	assert "#000" == T("<?print #000?>").renders()
+	assert "#fff" == T("<?print #fff?>").renders()
+	assert "#123" == T("<?print #123?>").renders()
+	assert "#1234" == T("<?print #1234?>").renders()
+	assert "#123456" == T("<?print #123456?>").renders()
+	assert "#12345678" == T("<?print #12345678?>").renders()
 
 
 @pytest.mark.ul4
@@ -3296,6 +3510,63 @@ def test_function_istemplate(T):
 
 
 @pytest.mark.ul4
+def test_function_super(T):
+	with raises(argumentmismatchmessage):
+		T("<?print super()?>").renders()
+
+	with raises(argumentmismatchmessage):
+		T("<?print super(1, 2)?>").renders()
+
+	with raises(unknownkeywordargument):
+		T("<?print super(obj=data)?>").renders(data=None)
+
+	with raises("not supported"):
+		T("<?print super(data)?>").renders(data=42)
+
+	o = ObjectWithSuper(
+		ul4c.Template("<?ul4 foo(self, x)?>1(<?render super(self).t_foo(x + 1)?>)"),
+		ul4c.Template("<?ul4 bar(self)?>B1"),
+		ul4c.Template("<?ul4 foo(self, x)?>2(<?render super(self).t_foo(x + 1)?>)[<?render super(self).t_bar()?>]"),
+		ul4c.Template("<?ul4 foo(self, x)?>3:<?print x?>"),
+		ul4c.Template("<?ul4 bar(self)?>B2"),
+	)
+
+	# Each template continues the search behind itself
+	assert "1(2(3:3)[B2])" == T("<?render o.t_foo(1)?>").renders(o=o)
+
+	# The overridden template can be called too
+	o = ObjectWithSuper(
+		ul4c.Template("<?ul4 foo(self, x)?><?return [x, *super(self).t_foo(x + 1)]?>"),
+		ul4c.Template("<?ul4 foo(self, x)?><?return [x]?>"),
+	)
+	assert "[1, 2]" == T("<?print o.t_foo(1)?>").renders(o=o)
+
+
+@pytest.mark.ul4
+def test_function_super_in_nested_template(T):
+	# A nested template searches behind its outermost template
+	o = ObjectWithSuper(
+		ul4c.Template("<?ul4 foo(self)?><?def inner()?>(<?render super(self).t_foo()?>)<?end def?><?render inner()?>"),
+		ul4c.Template("<?ul4 foo(self)?>2"),
+	)
+	assert "(2)" == T("<?render o.t_foo()?>").renders(o=o)
+
+	# even when it is rendered by another template
+	o = ObjectWithSuper(
+		ul4c.Template("<?ul4 foo(self)?><?def inner()?>(<?render super(self).t_foo()?>)<?end def?><?return inner?>"),
+		ul4c.Template("<?ul4 foo(self)?>2"),
+	)
+	assert "(2)" == T("<?code inner = o.t_foo()?><?render inner()?>").renders(o=o)
+
+	# and when the call isn't the outermost expression of its tag
+	o = ObjectWithSuper(
+		ul4c.Template("<?ul4 foo(self)?><?code result = []?><?code result.append(super(self).t_foo())?><?return result?>"),
+		ul4c.Template("<?ul4 foo(self)?><?return 2?>"),
+	)
+	assert "[2]" == T("<?print o.t_foo()?>").renders(o=o)
+
+
+@pytest.mark.ul4
 def test_function_isfunction(T):
 	t = T("<?print isfunction(data)?>")
 
@@ -3606,8 +3877,8 @@ def test_function_format_date(T):
 	assert "Fri" == t2.renders(fmt="%a", data=dt)
 	assert "Fri" == t3.renders(fmt="%a", data=dt, lang=None)
 	assert "Fri" == t3.renders(fmt="%a", data=dt, lang="en")
-	assert "Fr" == t3.renders(fmt="%a", data=dt, lang="de")
-	assert "Fr" == t3.renders(fmt="%a", data=dt, lang="de_DE")
+	assert t3.renders(fmt="%a", data=dt, lang="de") in {"Fr", "Fr."}
+	assert t3.renders(fmt="%a", data=dt, lang="de_DE") in {"Fr", "Fr."}
 	assert "Friday" == t2.renders(fmt="%A", data=dt)
 	assert "Friday" == t3.renders(fmt="%A", data=dt, lang=None)
 	assert "Friday" == t3.renders(fmt="%A", data=dt, lang="en")
@@ -3616,8 +3887,8 @@ def test_function_format_date(T):
 	assert "Sep" == t2.renders(fmt="%b", data=dt)
 	assert "Sep" == t3.renders(fmt="%b", data=dt, lang=None)
 	assert "Sep" == t3.renders(fmt="%b", data=dt, lang="en")
-	assert "Sep" == t3.renders(fmt="%b", data=dt, lang="de")
-	assert "Sep" == t3.renders(fmt="%b", data=dt, lang="de_DE")
+	assert t3.renders(fmt="%b", data=dt, lang="de") in {"Sep", "Sep.", "Sept."}
+	assert t3.renders(fmt="%b", data=dt, lang="de_DE") in {"Sep", "Sep.", "Sept."}
 	assert "September" == t2.renders(fmt="%B", data=dt)
 	assert "September" == t3.renders(fmt="%B", data=dt, lang=None)
 	assert "September" == t3.renders(fmt="%B", data=dt, lang="en")
@@ -3659,8 +3930,8 @@ def test_function_format_datetime(T):
 	assert "Tue" == t2.renders(fmt="%a", data=dt)
 	assert "Tue" == t3.renders(fmt="%a", data=dt, lang=None)
 	assert "Tue" == t3.renders(fmt="%a", data=dt, lang="en")
-	assert "Di" == t3.renders(fmt="%a", data=dt, lang="de")
-	assert "Di" == t3.renders(fmt="%a", data=dt, lang="de_DE")
+	assert t3.renders(fmt="%a", data=dt, lang="de") in {"Di", "Di."}
+	assert t3.renders(fmt="%a", data=dt, lang="de_DE") in {"Di", "Di."}
 	assert "Tuesday" == t2.renders(fmt="%A", data=dt)
 	assert "Tuesday" == t3.renders(fmt="%A", data=dt, lang=None)
 	assert "Tuesday" == t3.renders(fmt="%A", data=dt, lang="en")
@@ -3669,8 +3940,8 @@ def test_function_format_datetime(T):
 	assert "Jan" == t2.renders(fmt="%b", data=dt)
 	assert "Jan" == t3.renders(fmt="%b", data=dt, lang=None)
 	assert "Jan" == t3.renders(fmt="%b", data=dt, lang="en")
-	assert "Jan" == t3.renders(fmt="%b", data=dt, lang="de")
-	assert "Jan" == t3.renders(fmt="%b", data=dt, lang="de_DE")
+	assert t3.renders(fmt="%b", data=dt, lang="de") in {"Jan", "Jan."}
+	assert t3.renders(fmt="%b", data=dt, lang="de_DE") in {"Jan", "Jan."}
 	assert "January" == t2.renders(fmt="%B", data=dt)
 	assert "January" == t3.renders(fmt="%B", data=dt, lang=None)
 	assert "January" == t3.renders(fmt="%B", data=dt, lang="en")
@@ -3726,6 +3997,42 @@ def test_function_format_int(T):
 		if "c" not in f:
 			assert format(-42, f) == t.renders(data=-42, fmt=f)
 	assert format(True, "05") == t.renders(data=True, fmt="05")
+
+
+@pytest.mark.ul4
+def test_function_format_float(T):
+	t1 = T("<?print format(data, fmt)?>")
+	t2 = T("<?print format(data, fmt, lang)?>")
+
+	# Test format type ``f``
+	assert t1.renders(data= 42.125, fmt="06.2f")  in {"042.12", "042.13"}
+	assert t1.renders(data=-42.125, fmt="06.2f")  in {"-42.12", "-42.13"}
+	assert t1.renders(data= 42.125, fmt="8.2f")   in {"   42.12", "   42.13"}
+	assert t1.renders(data= 42.125, fmt=">8.2f")  in {"   42.12", "   42.13"}
+	assert t1.renders(data= 42.125, fmt="<8.2f")  in {"42.12   ", "42.13   "}
+	assert t1.renders(data= 42.125, fmt="=8.2f")  in {"   42.12", "   42.13"}
+	assert t1.renders(data= 42.125, fmt="^8.2f")  in {" 42.12  ", " 42.13  "}
+	assert t1.renders(data= 42.125, fmt="+8.2f")  in {"  +42.12", "  +42.13"}
+	assert t1.renders(data= 42.125, fmt="-8.2f")  in {"   42.12", "   42.13"}
+	assert t1.renders(data=-42.125, fmt="-8.2f")  in {"  -42.12", "  -42.13"}
+	assert t1.renders(data=-42.125, fmt=" 8.2f")  in {"  -42.12", "  -42.13"}
+	assert t1.renders(data= 42.125, fmt=" 08.2f") in {" 0042.12", " 0042.13"}
+	assert t1.renders(data= 42.0,   fmt="#06.0f") == "00042."
+	assert t1.renders(data= 42.0,   fmt="06.0f")  == "000042"
+	assert t1.renders(data= 42.0,   fmt="#06.3f") == "42.000"
+	assert t1.renders(data= 42.0,   fmt="06.2f")  == "042.00"
+
+	# Test ``lang`` parameter
+	assert t2.renders(data=42.0, fmt="06.2f", lang=None) == "042.00"
+	assert t2.renders(data=42.0, fmt="06.2f", lang="en") == "042.00"
+	assert t2.renders(data=42.0, fmt="06.2f", lang="de") == "042,00"
+
+	# Test format type ``e``
+	assert t1.renders(data= 42.125, fmt="1.5e")  in {"4.21250e+01", "4.21250e+1"}
+	assert t1.renders(data= 42.125, fmt="01.7e") in {"4.2125000e+01", "4.2125000e+1"}
+	assert t1.renders(data=-42.125, fmt="1.5e")  in {"-4.21250e+01", "-4.21250e+1"}
+	assert t1.renders(data=-42.125, fmt="1.5E")  in {"-4.21250E+01", "-4.21250E+1"}
+	assert t1.renders(data=-42.125, fmt="1.3e")  in {"-4.212e+01", "-4.213e+01", "-4.213e+1"}
 
 
 @pytest.mark.ul4
@@ -4042,7 +4349,7 @@ def test_function_min(T):
 	with raises(unknownkeywordargument):
 		T("<?code min(args='gurk')?>").renders()
 
-	with raises("empty sequence"):
+	with raises("empty sequence|iterable argument is empty"):
 		T("<?print min([])?>").renders()
 
 
@@ -4063,7 +4370,7 @@ def test_function_max(T):
 	with raises(unknownkeywordargument):
 		T("<?code max(args='gurk')?>").renders()
 
-	with raises("empty sequence"):
+	with raises("empty sequence|iterable argument is empty"):
 		T("<?print max([])?>").renders()
 
 
@@ -4365,7 +4672,7 @@ def test_function_dir(T):
 	set() == t(data=True)
 	set() == t(data=42)
 	set() == t(data=42.5)
-	assert {"calendar", "date", "day", "hour", "isoformat", "microsecond", "mimeformat", "minute", "month", "second", "week", "weekday", "year", "yearday"} == t(data=datetime.datetime.now())
+	assert {"calendar", "date", "day", "hour", "isoformat", "microsecond", "mimeformat", "minute", "month", "second", "week", "weekday", "timestamp", "year", "yearday"} == t(data=datetime.datetime.now())
 	assert {"a", "abslight", "abslum", "b", "combine", "g", "hls", "hlsa", "hsv", "hsva", "hue", "invert", "light", "lum", "r", "rellight", "rellum", "sat", "witha", "withhue", "withlight", "withlum", "withsat"} == t(data=color.red)
 	assert {"append", "count", "find", "insert", "pop", "rfind"} == t(data=[1, 2, 3])
 	assert {"add", "clear"} == t(data={1, 2, 3})
@@ -4712,6 +5019,17 @@ def test_method_mimeformat_datetime(T):
 
 	with raises(argumentmismatchmessage):
 		T("<?print @(2000-02-29T12:34:56.987000).mimeformat(42)?>").renders()
+
+
+@pytest.mark.ul4
+def test_method_timestamp_datetime(T):
+	t2 = datetime.datetime(1970, 1, 1)
+
+	assert T("<?print data.timestamp()?>").renders(data=t2) in ('-3600', '-3600.0')
+	assert T("<?code m = data.timestamp?><?print m()?>").renders(data=t2) in ('-3600', '-3600.0')
+
+	with raises(argumentmismatchmessage):
+		T("<?print @(2000-02-29T12:34:56.987000).timestamp(42)?>").renders()
 
 
 @pytest.mark.ul4
@@ -5637,6 +5955,25 @@ def test_renderx(T):
 
 
 @pytest.mark.ul4
+def test_renders_in_renderx(T):
+	t = T("""
+		<?whitespace strip?>
+
+		<?def a()?>
+			<h1>gurk</h1>
+		<?end def?>
+
+		<?def b()?>
+			<?print a.renders()?>
+		<?end def?>
+
+		<?renderx b()?>
+	""")
+
+	assert "&lt;h1&gt;gurk&lt;/h1&gt;" == t.renders()
+
+
+@pytest.mark.ul4
 def test_render_or_print(T):
 	assert "<&><&>" == T("<?def x?><&><?end def?><?render_or_print x()?><?render_or_print '<&>'()?>").renders()
 
@@ -5652,8 +5989,46 @@ def test_renderx_or_print(T):
 
 
 @pytest.mark.ul4
+def test_renders_in_renderx_or_print(T):
+	t = T("""
+		<?whitespace strip?>
+
+		<?def a()?>
+			<h1>gurk</h1>
+		<?end def?>
+
+		<?def b()?>
+			<?print a.renders()?>
+		<?end def?>
+
+		<?renderx_or_print b()?>
+	""")
+
+	assert "&lt;h1&gt;gurk&lt;/h1&gt;" == t.renders()
+
+
+@pytest.mark.ul4
 def test_renderx_or_printx(T):
 	assert "&lt;&amp;&gt;&lt;&amp;&gt;" == T("<?def x?><&><?end def?><?renderx_or_printx x()?><?renderx_or_printx '<&>'()?>").renders()
+
+
+@pytest.mark.ul4
+def test_renders_in_renderx_or_printx(T):
+	t = T("""
+		<?whitespace strip?>
+
+		<?def a()?>
+			<h1>gurk</h1>
+		<?end def?>
+
+		<?def b()?>
+			<?print a.renders()?>
+		<?end def?>
+
+		<?renderx_or_printx b()?>
+	""")
+
+	assert "&lt;h1&gt;gurk&lt;/h1&gt;" == t.renders()
 
 
 @pytest.mark.ul4
@@ -5831,6 +6206,21 @@ def test_renderblocks(T):
 
 	assert t6.renders() in {"<type undefinedvariable>" * 3, "<type undefined>" * 3}
 
+	# Check that a <?def?> inside <?renderblocks?> is a closure over the local
+	# variables and parameters of the enclosing template (like any other <?def?>)
+	t7 = T("""
+		<?whitespace strip?>
+		<?def bracket(content)?>
+			(<?render content()?>)
+		<?end def?>
+		<?code x = "gurk"?>
+		<?renderblocks bracket()?>
+			<?def content?><?print x?>/<?print y?><?end def?>
+		<?end renderblocks?>
+	""", signature="y")
+
+	assert "(gurk/hurz)" == t7.renders(y="hurz")
+
 
 @pytest.mark.ul4
 def test_pass_function(T):
@@ -5857,17 +6247,26 @@ def test_nested_exceptions(T):
 @pytest.mark.ul4
 def test_note(T):
 	assert "foo" == T("f<?note This is?>o<?note a comment?>o").renders()
+	assert "foo" == T("f<?note \r\n\t?>This is<?end note?>o<?note \r\n\t?>a comment<?end note?>o").renders()
+	assert "foo" == T("f<?note \r\n\t?>This is<?note anything?> ok<?end note?>o<?note anything?>o").renders()
+	with raises("<\\?note\\?> block unclosed"):
+		T("f<?note?>This is<?note?>unclosed<?end note?>").renders()
 
 
-@pytest.mark.ul4
-def test_doc_attr():
-	template = ul4c.Template("<?doc foo?><?def inner?><?doc innerfoo?><?doc innerbar?><?end def?><?doc bar?><?printx inner.doc?>")
-	assert "foo" == template.doc
 
 
 @pytest.mark.ul4
 def test_doc(T):
+	t1 = ul4c.Template("<?doc foo?><?def inner?><?doc innerfoo?><?doc innerbar?><?end def?><?doc bar?><?printx inner.doc?>")
+	assert "foo" == T("<?print t.doc?>").renders(t=t1)
+
 	assert "innerfoo" == T("<?doc foo?><?def inner?><?doc innerfoo?><?doc innerbar?><?end def?><?doc bar?><?printx inner.doc?>").renders()
+
+	t2 = ul4c.Template("<?doc?><?note?><?note?><?end note?><?end doc?>")
+	assert "<?note?><?note?><?end note?>" == T("<?print t.doc?>").renders(t=t2)
+
+	t3 = ul4c.Template("<?doc?><?doc nix?><?end doc?>")
+	assert "<?doc nix?>" == T("<?print t.doc?>").renders(t=t3)
 
 
 @pytest.mark.ul4
@@ -5913,9 +6312,11 @@ def test_astattributes(T):
 	t1 = ul4c.Template(s1, name="t1")
 
 	s2 = "<?printx 42?>"
-	t2 = ul4c.Template(s2, name="t2")
+	t2 = ul4c.Template(s2, name="t2", namespace="space")
 
 	assert "t1" == T("<?print template.template.name?>").renders(template=t1)
+	assert "None" == T("<?print repr(template.template.namespace)?>").renders(template=t1)
+	assert "t1" == T("<?print template.template.fullname?>").renders(template=t1)
 	assert "None" == T("<?print repr(template.parenttemplate)?>").renders(template=t1)
 	assert "2" == T("<?print len(template.content)?>").renders(template=t1) # The template AST always contains an :class:`Indent` node at the start
 	assert "(indent) (print)" == T("<?print ' '.join('(' + ast.type + ')' for ast in template.content)?>").renders(template=t1)
@@ -5925,6 +6326,9 @@ def test_astattributes(T):
 	assert "x" == T("<?print template.content[1].obj.source?>").renders(template=t1)
 	assert "var" == T("<?print template.content[1].obj.type?>").renders(template=t1)
 	assert "x" == T("<?print template.content[1].obj.name?>").renders(template=t1)
+	assert "t2" == T("<?print template.name?>").renders(template=t2)
+	assert "space" == T("<?print template.namespace?>").renders(template=t2)
+	assert "space.t2" == T("<?print template.fullname?>").renders(template=t2)
 	assert "printx" == T("<?print template.content[1].type?>").renders(template=t2)
 	assert "const" == T("<?print template.content[1].obj.type?>").renders(template=t2)
 	assert "42" == T("<?print template.content[1].obj.value?>").renders(template=t2)
@@ -6084,6 +6488,8 @@ def test_templateattributes_localtemplate(T):
 	assert source + "<?print lower.parenttemplate.source?>" == T(source + "<?print lower.parenttemplate.source?>").renders()
 	assert "<?print t.lower()?>" == T(source + "<?print lower.source[lower.content[0].startpos.start:lower.content[-1].startpos.stop]?>").renders()
 	assert "lower" == T(source + "<?print lower.name?>").renders()
+	assert "None" == T(source + "<?print repr(lower.namespace)?>").renders()
+	assert "lower" == T(source + "<?print lower.fullname?>").renders()
 
 
 @pytest.mark.ul4
@@ -6300,6 +6706,8 @@ def test_function_multiple_returnvalues(T):
 @pytest.mark.ul4
 def test_function_name(T):
 	assert "f" == T("<?def f?><?return f.name?><?end def?><?return f(f=f)?>")()
+	assert None is T("<?def f?><?return f.namespace?><?end def?><?return f(f=f)?>")()
+	assert "f" == T("<?def f?><?return f.fullname?><?end def?><?return f(f=f)?>")()
 
 
 @pytest.mark.ul4
@@ -6452,26 +6860,16 @@ def test_custommethods():
 
 @pytest.mark.ul4
 def test_customrender():
-	class CustomRenderNoContext:
-
-		def ul4_render(self, *args):
-			yield "w/o context="
-			for (i, arg) in enumerate(args):
-				if i:
-					yield ","
-				yield arg
-
-	class CustomRenderContext:
+	class CustomRender:
 		@ul4c.withcontext
 		def ul4_render(self, context, *args):
-			yield "w/ context="
+			context.write("w/ context=")
 			for (i, arg) in enumerate(args):
 				if i:
-					yield ","
-				yield arg
+					context.write(",")
+				context.write(arg)
 
-	assert "w/o context=foo,bar" == TemplatePython("<?render o('foo', 'bar')?>").renders(o=CustomRenderNoContext())
-	assert "w/ context=foo,bar" == TemplatePython("<?render o('foo', 'bar')?>").renders(o=CustomRenderContext())
+	assert "w/ context=foo,bar" == TemplatePython("<?render o('foo', 'bar')?>").renders(o=CustomRender())
 
 
 @pytest.mark.ul4
@@ -6598,10 +6996,14 @@ def test_ul4_tag_python():
 
 	t1 = ul4c.Template("<?ul4 foo?>")
 	assert t1.name == "foo"
+	assert t1.namespace is None
+	assert t1.fullname == "foo"
 	assert t1.signature is None
 
 	t2 = ul4c.Template("<?ul4 foo2(bar)?>")
 	assert t2.name == "foo2"
+	assert t2.namespace is None
+	assert t2.fullname == "foo2"
 	assert str(t2.signature) == "(bar)"
 
 	t3 = ul4c.Template("<?ul4 foo3(bar=17, baz=23)?>")
@@ -6640,7 +7042,7 @@ def test_smart_whitespace(T):
 	# Indentation will also be removed from those lines.
 	assert "True\n" == T("    <?if True?>\nTrue\n         <?end if?>\n", whitespace="smart").renders()
 
-	# Additional text (before and after tag) will leave the line feeds intact.
+	# Additional text (before and after a tag) will leave the line feeds intact.
 	assert "x\nTrue\n" == T("x<?if True?>\nTrue\n<?end if?>\n", whitespace="smart").renders()
 	assert " \nTrue\n" == T("<?if True?> \nTrue\n<?end if?>\n", whitespace="smart").renders()
 
@@ -6682,6 +7084,57 @@ def test_smart_whitespace_nesting(T):
 @pytest.mark.ul4
 def test_smart_whitespace_empty_block(T):
 	assert "" == T("<?whitespace smart?>\n<?if bug?>\n<?end if?>\n").renders()
+
+
+@pytest.mark.ul4
+def test_render_indent(T):
+	inner = ul4c.Template("c\nd\n", name="inner")
+
+	# Each line that the rendered template outputs gets the indentation of the ``<?render?>`` tag
+	assert "x\n\tc\n\td\ny\n" == T("x\n\t<?render inner()?>\ny\n", whitespace="smart").renders(inner=inner)
+
+	# The indentations of nested ``<?render?>`` tags add up
+	outer = ul4c.Template("a\n  <?render inner()?>\nb\n", name="outer", whitespace="smart")
+	assert "x\n\ta\n\t  c\n\t  d\n\tb\ny\n" == T("x\n\t<?render outer(inner=inner)?>\ny\n", whitespace="smart").renders(outer=outer, inner=inner)
+
+
+@pytest.mark.ul4
+def test_render_indent_attribute(T):
+	# The indentation is used too, when the template is an attribute of an object
+	o = ObjectWithSuper(ul4c.Template("<?ul4 foo(self)?>c\nd\n"))
+	assert "x\n\tc\n\td\ny\n" == T("x\n\t<?render o.t_foo()?>\ny\n", whitespace="smart").renders(o=o)
+
+
+@pytest.mark.ul4
+def test_render_indent_midline(T):
+	inner = ul4c.Template("c\nd", name="inner")
+	empty = ul4c.Template("", name="empty")
+
+	# A ``<?render?>`` tag that isn't the first thing in its line has no indentation
+	assert "x\n\t-c\nd\ny\n" == T("x\n\t-<?render inner()?>\ny\n", whitespace="smart").renders(inner=inner)
+
+	# When the template containing such a tag is rendered with an indentation
+	# itself, the output of the tag continues the current line, so this
+	# indentation is only output for the following lines
+	outer = ul4c.Template("a:<?render inner()?>\nb\n", name="outer")
+	assert "x\n\ta:c\n\td\n\tb\ny\n" == T("x\n\t<?render outer(inner=inner)?>\ny\n", whitespace="smart").renders(outer=outer, inner=inner)
+
+	# The indentation of a ``<?render?>`` tag in the rendered template is still output
+	middle = ul4c.Template("  <?render inner()?>\ne", name="middle")
+	outer = ul4c.Template("a:<?render middle(inner=inner)?>\nb\n", name="outer")
+	assert "x\n\ta:  c\n\t  d\n\te\n\tb\ny\n" == T("x\n\t<?render outer(middle=middle, inner=inner)?>\ny\n", whitespace="smart").renders(outer=outer, middle=middle, inner=inner)
+
+	# A template without output changes nothing: neither for the rest of the line
+	outer = ul4c.Template("a:<?render empty()?><?render inner()?>\nb\n", name="outer")
+	assert "x\n\ta:c\n\td\n\tb\ny\n" == T("x\n\t<?render outer(empty=empty, inner=inner)?>\ny\n", whitespace="smart").renders(outer=outer, empty=empty, inner=inner)
+
+	# nor for the next line
+	outer = ul4c.Template("a:<?render empty()?>\nb\n", name="outer")
+	assert "x\n\ta:\n\tb\ny\n" == T("x\n\t<?render outer(empty=empty)?>\ny\n", whitespace="smart").renders(outer=outer, empty=empty)
+
+	# This also works for a nested template (which doesn't start with an indentation)
+	outer = ul4c.Template("<?def inner?>c\nd<?end def?>a:<?render inner()?>\nb\n", name="outer")
+	assert "x\n\ta:c\n\td\n\tb\ny\n" == T("x\n\t<?render outer()?>\ny\n", whitespace="smart").renders(outer=outer)
 
 
 @pytest.mark.ul4
@@ -6963,13 +7416,24 @@ def test_module_operator(T):
 	assert "operator" == T("<?print operator.__name__?>").renders()
 	assert "Various operators as functions" == T("<?print operator.__doc__?>").renders()
 
-	assert "True" == T("<?print isinstance(operator.attrgetter('upper'), operator.attrgetter)?>").renders(data=None)
+	assert "True" == T("<?print isinstance(operator.attrgetter('upper'), operator.attrgetter)?>").renders()
 
 	t1 = T("<?print operator.attrgetter('upper')('foo')()?>")
 	assert "FOO" == t1.renders()
 
 	t2 = T("<?print operator.attrgetter('pos', 'pos.start', 'pos.stop')(t.content[-1])?>")
 	assert "[slice(0, 11, None), 0, 11]" == t2.renders(t=ul4c.Template("<?print x?>"))
+
+	assert "True" == T("<?print isinstance(operator.itemgetter(0), operator.itemgetter)?>").renders()
+
+	t1 = T("<?print operator.itemgetter(2)([17, 23, 42])?>")
+	assert "42" == t1.renders()
+
+	t2 = T("<?print operator.itemgetter(2, 1, 0)([17, 23, 42])?>")
+	assert "[42, 23, 17]" == t2.renders()
+
+	t3 = T("<?print operator.itemgetter('gurk', 'hurz')({'gurk': 17, 'hurz': 23})?>")
+	assert "[17, 23]" == t3.renders()
 
 
 @pytest.mark.ul4
@@ -7446,3 +7910,88 @@ def test_module_ul4_typecheck_template(T):
 @pytest.mark.ul4
 def test_module_ul4_typecheck_templateclosure(T):
 	check_ast_types(T, "<?def f()?><?end def?><?return f?>", "t()", "ul4.TemplateClosure")
+
+
+@pytest.mark.ul4
+def test_python_boundtemplate_normal():
+	T = TemplatePython
+
+	obj = ObjectWithTemplate(
+		42,
+		call=ul4c.Template("""
+			<?ul4 call(self)?>
+			<?whitespace strip?>
+			<?return self.attr?>
+		"""),
+		render1=ul4c.Template("""
+			<?ul4 render1(self)?>
+			<?whitespace strip?>
+			<?print self.attr?>
+		"""),
+		render2=ul4c.Template("""
+			<?ul4 render2(self)?>
+			<?whitespace strip?>
+			<?render self.t_render1()?>
+		"""),
+	)
+
+	assert 42 == T('<?return self.t_call()?>')(self=obj)
+	assert "42" == T('<?render self.t_render1()?>').renders(self=obj)
+	assert "42" == T('<?render self.t_render2()?>').renders(self=obj)
+
+
+@pytest.mark.ul4
+def test_python_boundtemplate_renderx():
+	T = TemplatePython
+
+	obj = ObjectWithTemplate(
+		"<&>",
+		render1=ul4c.Template("""
+			<?ul4 render(self)?>
+			<?whitespace strip?>
+			<?print self.attr?>
+		"""),
+		render2=ul4c.Template("""
+			<?ul4 render(self)?>
+			<?whitespace strip?>
+			<?renderx self.t_render1()?>
+		"""),
+	)
+
+	assert "&lt;&amp;&gt;" == T('<?renderx self.t_render1()?>').renders(self=obj)
+	assert "&amp;lt;&amp;amp;&amp;gt;" == T('<?renderx self.t_render2()?>').renders(self=obj)
+
+
+@pytest.mark.ul4
+def test_python_boundtemplate_renderblock():
+	T = TemplatePython
+
+	obj = ObjectWithTemplate(
+		"<&>",
+		render=ul4c.Template("""
+			<?ul4 render(self, content)?>
+			<?whitespace strip?>
+			[<?print self.attr?>]
+			[<?render_or_printx content()?>]
+		""")
+	)
+
+	assert "[<&>][!!!]" == T('<?renderblock self.t_render()?>!!!<?end renderblock?>').renders(self=obj)
+
+
+@pytest.mark.ul4
+def test_python_boundtemplate_renderblocks():
+	T = TemplatePython
+
+	obj = ObjectWithTemplate(
+		"<&>",
+		render=ul4c.Template("""
+			<?ul4 render(self, content1, content2)?>
+			<?whitespace strip?>
+			[<?print self.attr?>]
+			[<?render_or_printx content1()?>]
+			[<?render_or_printx content2()?>]
+		""")
+	)
+
+	assert "[<&>][!!!][???]" == T('<?renderblocks self.t_render()?><?def content1?>!!!<?end def?><?code content2 = "???"?><?end renderblocks?>').renders(self=obj)

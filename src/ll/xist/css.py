@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 # cython: language_level=3, always_allow_keywords=True
 
-## Copyright 1999-2022 by LivingLogic AG, Bayreuth/Germany
-## Copyright 1999-2022 by Walter Dörwald
+## Copyright 1999-2026 by LivingLogic AG, Bayreuth/Germany
+## Copyright 1999-2026 by Walter Dörwald
 ##
 ## All Rights Reserved
 ##
@@ -295,7 +295,7 @@ class CSSHasAttributeSelector(CSSWeightedSelector):
 		if path:
 			node = path[-1]
 			if isinstance(node, xsc.Element):
-				return node.attrs.has(self.attributename)
+				return self.attributename in node.attrs
 		return False
 
 	def __str__(self):
@@ -500,6 +500,24 @@ class CSSActiveSelector(CSSInvalidPseudoSelector):
 	pass
 
 
+class CSSDisabledSelector(CSSWeightedSelector):
+	"""
+	A :class:`CSSDisabledSelector` selector selects all HTML elements where the
+	attribute ``disabled`` is set.
+
+	Note that that is not 100% what the pseudo class `:disabled` means, but since
+	we have no live DOM this is the best we can do.
+	"""
+	def __contains__(self, path):
+		if path:
+			node = path[-1]
+			return isinstance(node, xsc.Element) and node.xmlns=="http://www.w3.org/1999/xhtml" and "disabled" in node.attrs
+		return False
+
+	def __str__(self):
+		return f"{self.__class__.__qualname__}()"
+
+
 class CSSVisitedSelector(CSSInvalidPseudoSelector):
 	pass
 
@@ -513,6 +531,14 @@ class CSSAfterSelector(CSSInvalidPseudoSelector):
 
 
 class CSSBeforeSelector(CSSInvalidPseudoSelector):
+	pass
+
+
+class CSSValidSelector(CSSInvalidPseudoSelector):
+	pass
+
+
+class CSSInvalidSelector(CSSInvalidPseudoSelector):
 	pass
 
 
@@ -669,8 +695,11 @@ _pseudoname2class = {
 	"link": CSSLinkSelector,
 	"visited": CSSVisitedSelector,
 	"active": CSSActiveSelector,
+	"disabled": CSSDisabledSelector,
 	"after": CSSAfterSelector,
 	"before": CSSBeforeSelector,
+	"valid": CSSValidSelector,
+	"invalid": CSSInvalidSelector,
 }
 
 _function2class = {
@@ -720,7 +749,7 @@ def selector(selectors, prefixes=None):
 			if t == "type-selector":
 				rule.xmlns = v[0] if v[0] != -1 else None
 				rule.type = v[1]
-			if t == "universal":
+			elif t == "universal":
 				rule.xmlns = v[0] if v[0] != -1 else None
 				rule.type = None
 			elif t == "id":
@@ -760,7 +789,7 @@ def selector(selectors, prefixes=None):
 						rule.selectors.append(_pseudoname2class[v.lstrip(":")]())
 					except KeyError:
 						raise ValueError(f"unknown pseudo-class {v}")
-			elif t == "NUMBER":
+			elif t == "NUMBER" or t == "IDENT":
 				# can only appear in a function => set the function value
 				rule.selectors[-1].value = v
 			elif t == "STRING":

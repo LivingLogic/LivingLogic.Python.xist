@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 # cython: language_level=3, always_allow_keywords=True
 
-## Copyright 2000-2022 by LivingLogic AG, Bayreuth/Germany
-## Copyright 2000-2022 by Walter Dörwald
+## Copyright 2000-2026 by LivingLogic AG, Bayreuth/Germany
+## Copyright 2000-2026 by Walter Dörwald
 ##
 ## All Rights Reserved
 ##
@@ -242,12 +242,15 @@ Email
 
 It is possible to send an email when a job fails. For this, the options
 :option:`--fromemail`, :option:`--toemail` and :option:`--smtphost` (or the
-appropriate class attributes) have to be set. If the job terminates because of
-an exception or exceeds its maximum runtime (and the option
-:option:`--noisykills` is set) or any of the calls to :meth:`~Job.log` include
-the tag ``email`` or ``external``, an email will be sent. This email includes
-the last 10 logging calls and the final exception (if there is any) in plain
-text and HTML format as well as as a JSON attachment.
+appropriate class attributes) have to be set. For specifying which method to
+use for connecting to the SMTP server, the class attribute ``smtpclass`` can
+be set (to e.g. :class:`smtplib.SMTP` or :class:`smtplib.SMTP_SSL`.
+
+If the job terminates because of an exception or exceeds its maximum runtime
+(and the option :option:`--noisykills` is set) or any of the calls to
+:meth:`~Job.log` include the tag ``email`` or ``external``, an email will be
+sent. This email includes the last 10 logging calls and the final exception
+(if there is any) in plain text and HTML format as well as as a JSON attachment.
 
 
 Mattermost
@@ -408,8 +411,8 @@ __docformat__ = "reStructuredText"
 T = TypeVar("T")
 OptStr = Optional[str]
 OptInt = Optional[int]
-OptStrFromCall = Union[str, None, Callable[..., Union[str, None]]]
-OptDictFromCall = Union[dict, None, Callable[..., Union[dict, None]]]
+OptStrFromCall = str | None | Callable[..., str | None]
+OptDictFromCall = dict | None | Callable[..., dict | None]
 Tags = Tuple[str, ...]
 LogList  = List[Tuple[datetime.datetime, Tags, List["Task"], Any]]
 
@@ -435,7 +438,7 @@ def _formatlines(obj: Any) -> List[str]:
 	return lines
 
 
-def argdays(value: Union[str, int, datetime.timedelta]) -> datetime.timedelta:
+def argdays(value: str | int | datetime.timedelta) -> datetime.timedelta:
 	if isinstance(value, str):
 		value = int(value)
 	if not isinstance(value, datetime.timedelta):
@@ -443,7 +446,7 @@ def argdays(value: Union[str, int, datetime.timedelta]) -> datetime.timedelta:
 	return value
 
 
-def argseconds(value: Union[str, int, datetime.timedelta]) -> datetime.timedelta:
+def argseconds(value: str | int | datetime.timedelta) -> datetime.timedelta:
 	if isinstance(value, str):
 		value = int(value)
 	if not isinstance(value, datetime.timedelta):
@@ -456,11 +459,11 @@ def env(varname: str) -> OptStr:
 
 
 def get_mtime(filename: pathlib.Path) -> datetime.datetime:
-	return datetime.datetime.fromtimestamp(filename.stat().st_mtime)
+	return datetime.datetime.fromtimestamp(filename.lstat().st_mtime)
 
 
 def get_utime(filename: pathlib.Path) -> Tuple[datetime.datetime, datetime.datetime]:
-	stat = filename.stat()
+	stat = filename.lstat()
 	return (datetime.datetime.fromtimestamp(stat.st_atime), datetime.datetime.fromtimestamp(stat.st_mtime))
 
 
@@ -570,6 +573,16 @@ class Job:
 	.. option:: --smtppassword <password>
 
 		The password used to log into the SMTP server.
+
+	.. option:: --smtpstarttls <flag>
+
+		If true, :meth:`~smtplib.SMTP.starttls` will be called on the SMTP
+		connection before logging in. This is required by SMTP servers that only
+		advertise the ``AUTH`` extension after the connection has been upgraded
+		to TLS (e.g. on the submission port 587). The default is ``False``.
+
+		(Allowed ``<flag>`` values are ``false``, ``no``, ``0``, ``true``,
+		``yes`` or ``1``)
 
 	.. option:: --mattermost_url <url>
 
@@ -765,16 +778,31 @@ class Job:
 		(Allowed ``<flag>`` values are ``false``, ``no``, ``0``, ``true``,
 		``yes`` or ``1``)
 
-
 	Command line arguments take precedence over instance attributes (if
 	:func:`executewithargs` is used) and those take precedence over class
 	attributes.
 
-	Furthermore the following class attribute can be set to customize the
-	help message:
+	Furthermore the following "options" can only be set as class attributes:
 
 	:attr:`argdescription`
 		Description for the help message of the command line argument parser.
+
+	:attr:`smtpclass`
+		Class for connecting to the SMTP server. Use it like this:
+
+		.. sourcecode:: python
+
+			smtpclass = smtplib.SMTP
+
+		or
+
+		.. sourcecode:: python
+
+			smtpclass = smtplib.SMTP_SSL
+
+		This specifies which class to use for sending the report email.
+
+		The default is :class:`smtplib.SMTP`.
 	"""
 
 	projectname = None
@@ -788,6 +816,8 @@ class Job:
 	smtpport = 0
 	smtpuser = None
 	smtppassword = None
+	smtpstarttls = False
+	smtpclass = smtplib.SMTP
 
 	mattermost_url = None
 	mattermost_channel = None
@@ -1290,6 +1320,7 @@ class Job:
 		p.add_argument(      "--smtpport", dest="smtpport", metavar="PORT", help="The port number used for the connection to the SMTP server (default: %(default)s)", type=int, default=self.smtpport)
 		p.add_argument(      "--smtpuser", dest="smtpuser", metavar="USER", help="The user name used to log into the SMTP server. (default: %(default)s)", default=self.smtpuser)
 		p.add_argument(      "--smtppassword", dest="smtppassword", metavar="PASSWORD", help="The password used to log into the SMTP server. (default: %(default)s)", default=self.smtppassword)
+		p.add_argument(      "--smtpstarttls", dest="smtpstarttls", help="Upgrade the SMTP connection to TLS via STARTTLS before logging in? (default: %(default)s)", action=misc.FlagAction, default=self.smtpstarttls)
 		p.add_argument(      "--mattermost_url", dest="mattermost_url", metavar="URL", help="URL for logging to mattermost chat channel. (default: %(default)s)", default=self.mattermost_url)
 		p.add_argument(      "--mattermost_channel", dest="mattermost_channel", metavar="ID", help="Channel id for logging to mattermost chat. (default: %(default)s)", default=self.mattermost_channel)
 		p.add_argument(      "--mattermost_token", dest="mattermost_token", metavar="AUTH", help="Channel id for logging to mattermost chat. (default: %(default)s)", default=self.mattermost_token)
@@ -1337,6 +1368,7 @@ class Job:
 		self.smtpport = ns.smtpport
 		self.smtpuser = ns.smtpuser
 		self.smtppassword = ns.smtppassword
+		self.smtpstarttls = ns.smtpstarttls
 		self.mattermost_url = ns.mattermost_url
 		self.mattermost_channel = ns.mattermost_channel
 		self.mattermost_token = ns.mattermost_token
@@ -1515,8 +1547,8 @@ class Job:
 			self.log.sisyphus.init.delay(f"forked worker child")
 			self._init_sentry()
 		else: # We didn't fork
-			# set a signal to kill ourselves after the maximum runtime
 			self._init_sentry()
+			# set a signal to kill ourselves after the maximum runtime
 			if self.maxtime is not None and hasattr(signal, "SIGALRM"):
 				signal.signal(signal.SIGALRM, self._signal_timeout)
 				signal.alarm(int(self.maxtime.total_seconds()))
@@ -1944,7 +1976,7 @@ class Job:
 					(self.lastfailedloglinkname, LastStatusLinkLogger, Status.FAILED),
 					(self.lastinterruptedloglinkname, LastStatusLinkLogger, Status.INTERRUPTED),
 					(self.lasttimeoutloglinkname, LastStatusLinkLogger, Status.TIMEOUT),
-				] # type: List[Union[Tuple[Callable[[], pathlib.Path], Type[Logger]], Tuple[Callable[[], pathlib.Path], Type[Logger], Status]]]
+				] # type: List[Tuple[Callable[[], pathlib.Path], Type[Logger]] | Tuple[Callable[[], pathlib.Path], Type[Logger], Status]]
 				for (makelinkfilename, logger, *additionalargs) in links:
 					linkfilename = makelinkfilename()
 					if linkfilename is not None:
@@ -2248,12 +2280,12 @@ class FileLogger(StreamLogger):
 		if self.job.process is not Process.CHILD:
 			if status is Status.UNEVENTFUL:
 				# Remove current log file in case of a uneventful run
-				self.filename.unlink()
+				self.filename.unlink(missing_ok=True)
 		return True
 
 	def remove(self, filename:pathlib.Path) -> None:
 		self.job.log.sisyphus.delay.info(f"Removing logfile {filename}")
-		filename.unlink()
+		filename.unlink(missing_ok=True)
 
 	def compress(self, filename:pathlib.Path, bufsize:int=65536) -> None:
 		if self.job.compressmode == "gzip":
@@ -2282,7 +2314,7 @@ class FileLogger(StreamLogger):
 		times = get_utime(filename)
 		set_utime(compressedfilename, *times)
 		# Remove uncompressed log file
-		filename.unlink()
+		filename.unlink(missing_ok=True)
 
 
 class LinkLogger(Logger):
@@ -2307,7 +2339,7 @@ class LinkLogger(Logger):
 		try:
 			linkname.symlink_to(filename)
 		except FileExistsError:
-			linkname.unlink()
+			linkname.unlink(missing_ok=True)
 			linkname.symlink_to(filename)
 
 	def close(self, status:Status) -> bool:
@@ -2398,7 +2430,7 @@ class EmailLogger(Logger):
 		else:
 			# If we never wrote any logs, remove the log file (shoudn't exist anyway)
 			try:
-				self.job.emailfilename().unlink()
+				self.job.emailfilename().unlink(missing_ok=True)
 			except FileNotFoundError:
 				pass
 		if self.job.process is not Process.CHILD:
@@ -2483,7 +2515,9 @@ class EmailLogger(Logger):
 				msg["From"] = self.job.fromemail
 				msg["Subject"] = emailsubject
 				try:
-					server = smtplib.SMTP(self.job.smtphost, self.job.smtpport)
+					server = self.job.smtpclass(self.job.smtphost, self.job.smtpport)
+					if self.job.smtpstarttls:
+						server.starttls()
 					if self.job.smtpuser and self.job.smtppassword:
 						server.login(self.job.smtpuser, self.job.smtppassword)
 					server.send_message(msg)
@@ -2495,7 +2529,7 @@ class EmailLogger(Logger):
 			# Remove files
 			for p in processes:
 				try:
-					self.job.emailfilename(p).unlink()
+					self.job.emailfilename(p).unlink(missing_ok=True)
 				except FileNotFoundError:
 					pass
 		return True

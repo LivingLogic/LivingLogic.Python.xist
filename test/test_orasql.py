@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 # cython: language_level=3, always_allow_keywords=True
 
-## Copyright 2004-2022 by LivingLogic AG, Bayreuth/Germany
-## Copyright 2004-2022 by Walter Dörwald
+## Copyright 2004-2026 by LivingLogic AG, Bayreuth/Germany
+## Copyright 2004-2026 by Walter Dörwald
 ##
 ## All Rights Reserved
 ##
@@ -463,3 +463,62 @@ def test_decimal():
 		c.execute("select cast(42 as integer) from dual")
 		r = c.fetchone()
 		assert type(r[0]) is int
+
+
+@pytest.mark.db
+def test_execute_tstring():
+	# t-strings are implemented by ``oracledb`` itself (since 26.0.0), so this
+	# test only makes sure that :meth:`orasql.Cursor.execute` passes them
+	# through and that the semantics that :mod:`ll.orasql` (``{ddprefix:q}``)
+	# and :mod:`ll.vsql` (via :func:`orasql.flatten_tstring`) rely on still
+	# hold in the ``oracledb`` version that is installed.
+	if dbname:
+		db = orasql.connect(dbname)
+		c = db.cursor()
+
+		# Interpolated values are passed as bind parameters, ``None`` as ``null``
+		value = "gurk"
+		none = None
+		c.execute(t"select {value}, nvl({none}, 'hurz') from dual")
+		r = c.fetchone()
+		assert r[0] == "gurk"
+		assert r[1] == "hurz"
+
+		# ``q`` embeds the value literally; ``None`` contributes nothing
+		tablename = "dual"
+		where = None
+		c.execute(t"select 42 from {tablename:q}{where:q}")
+		r = c.fetchone()
+		assert r[0] == 42
+
+		# ``l`` embeds the value as a proper SQL literal, ``None`` as ``null``
+		value = "gu'rk"
+		none = None
+		c.execute(t"select {value:l}, nvl({none:l}, 'hurz') from dual")
+		r = c.fetchone()
+		assert r[0] == "gu'rk"
+		assert r[1] == "hurz"
+
+		# Interpolated t-strings are embedded recursively via ``q``, with
+		# their own interpolations turned into bind parameters
+		a = 1
+		b = 2
+		d = 4
+		innermost = t"{b} + {d}"
+		inner = t"{a} + {innermost:q}"
+		c.execute(t"select {inner:q} from dual")
+		r = c.fetchone()
+		assert r[0] == 7
+
+
+@pytest.mark.db
+def test_execute_tstring_parameters():
+	# In contrast to the old XIST implementation, ``oracledb`` doesn't allow
+	# combining a t-string with additional bind parameters (see ``MIGRATION``)
+	if dbname:
+		db = orasql.connect(dbname)
+		c = db.cursor()
+
+		value = 42
+		with pytest.raises(orasql.ProgrammingError):
+			c.execute(t"select {value} from dual where 1 = :x", x=1)

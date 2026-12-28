@@ -17,6 +17,7 @@ Content
 
    XIST
    UL4
+   vSQL
    UL4ON
    URL_Howto
    make
@@ -24,6 +25,8 @@ Content
    sisyphus
    color
    misc
+   iterm2
+   taskswarm
    pysql
    orasql
    nightshade
