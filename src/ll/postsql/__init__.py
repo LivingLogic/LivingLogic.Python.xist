@@ -2167,7 +2167,7 @@ class CallableObject(CommentedSchemaObject):
 				sql += f"\t{arg}{comma}\n"
 			sql += ")\n"
 		if r.return_def is not None:
-			sql += f"{r.return_def}\n"
+			sql += f"returns {r.return_def}\n"
 		sql += f"language {quote(r.lanname)}\n"
 		if r.provolatile == "i":
 			sql += f"immutable\n"
