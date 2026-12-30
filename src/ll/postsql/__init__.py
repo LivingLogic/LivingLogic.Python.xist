@@ -228,7 +228,7 @@ def _where(sql, field, value, orderby=None):
 	sql.order_by(orderby or field)
 
 
-def _schemaquery(*fields, nsp=None, internal=False):
+def _schemaquery(*fields, nsp=None, internal=None):
 	sql = _SQL(
 		select=fields,
 		from_=t"pg_catalog.pg_namespace n"
@@ -238,7 +238,7 @@ def _schemaquery(*fields, nsp=None, internal=False):
 	return sql
 
 
-def _domainquery(*fields, nsp=None, domain=None, internal=False):
+def _domainquery(*fields, nsp=None, domain=None, internal=None):
 	sql = _SQL(
 		select=fields,
 		from_=t"pg_catalog.pg_namespace n",
@@ -323,7 +323,7 @@ def _attquery(*fields, relkind, nsp=None, rel=None, att=None, internal=None):
 	return sql
 
 
-def _tgquery(*fields, nsp=False, rel=False, tg=False, internal=None):
+def _tgquery(*fields, nsp=None, rel=None, tg=None, internal=None):
 	sql = _SQL(
 		select=fields,
 		from_=t"pg_catalog.pg_namespace n",
