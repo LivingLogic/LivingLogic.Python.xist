@@ -350,7 +350,10 @@ def _conquery(*fields, contype=None, nsp=None, rel=None, con=None, internal=None
 		)
 	)
 	if contype is not None:
-		sql.where(t"contype = {contype}")
+		if isinstance(contype, str):
+			sql.where(t"c.contype = {contype}")
+		else:
+			sql.where(t"c.contype = any({contype})")
 	_where_nsp_internal(sql, internal)
 	_where(sql, t"n.nspname", nsp)
 	_where(sql, t"r.relname", rel)
@@ -547,6 +550,7 @@ class Connection(psycopg.Connection):
 		query = _conquery(
 			t"c.contype",
 			t"n.nspname || '.' || r.relname || '.' || c.conname as name",
+			contype=list(Constraint.types),
 			nsp=schema,
 			rel=tablename,
 			con=conname,
@@ -635,7 +639,7 @@ class Connection(psycopg.Connection):
 			return Schema(".".join(name), self)
 		elif type == "table":
 			return Table(".".join(name), self)
-		elif type == "table constraint" and contype in "pfuc":
+		elif type == "table constraint" and contype in Constraint.types:
 			type = Constraint.types[contype]
 			return type(".".join(name), self)
 		elif type == "table column":
@@ -820,6 +824,7 @@ class Object:
 		connection = self.getconnection(connection)
 		address = self.address(connection)
 		cursor = connection.cursor()
+		contypes = list(Constraint.types)
 		cursor.execute(t"""
 			select distinct
 				(pg_identify_object_as_address(d.refclassid, d.refobjid, d.refobjsubid)).*,
@@ -840,6 +845,7 @@ class Object:
 				d.refclassid != 'pg_rewrite'::regclass and
 				d.deptype = any('{{n,a}}') and
 				(t.typtype is null or t.typtype = 'd') and
+				(c.contype is null or c.contype = any({contypes})) and
 				(r.relkind is null or r.relkind != 't')
 		""")
 		for r in cursor:
@@ -873,6 +879,7 @@ class Object:
 		connection = self.getconnection(connection)
 		address = self.address(connection)
 		cursor = connection.cursor()
+		contypes = list(Constraint.types)
 		cursor.execute(t"""
 			select distinct
 				(pg_identify_object_as_address(d.classid, d.objid, d.objsubid)).*,
@@ -893,6 +900,7 @@ class Object:
 				d.classid != 'pg_rewrite'::regclass and
 				d.deptype = any('{{n,a}}') and
 				(t.typtype is null or t.typtype = 'd') and
+				(c.contype is null or c.contype = any({contypes})) and
 				(r.relkind is null or r.relkind != 't')
 		""")
 		for r in cursor:
@@ -1559,6 +1567,12 @@ class Constraint(CommentedSchemaObject):
 	although the name of a primary key or unique constraint is in fact unique
 	within its schema (since the index implementing the constraint has the same
 	name and index names must be unique within the schema).
+
+	Not null constraints are not treated as objects (although Postgres stores
+	them as constraints): They are created by the ``create table`` statement of
+	their table (see :meth:`Table.createsql`) and are dropped together with it.
+	So neither :meth:`Connection.constraints` nor :meth:`Object.references`
+	and :meth:`Object.referencedby` will return them.
 	"""
 
 	class Comment(CommentObject):
