@@ -98,8 +98,12 @@ def test_object_names():
 	assert table.names.schema == "Foo.Bar"
 	assert table.names.table == "baz"
 	assert table.name == '"Foo.Bar".baz'
-	assert table == postsql.Table.fromnames(("Foo.Bar", "baz"))
-	assert hash(table) == hash(postsql.Table.fromnames(("Foo.Bar", "baz")))
+	assert table == postsql.Table(("Foo.Bar", "baz"))
+	assert table == postsql.Table(["Foo.Bar", "baz"])
+	assert hash(table) == hash(postsql.Table(("Foo.Bar", "baz")))
+	assert postsql.Table(("Foo.Bar", "Baz.Gurk")).name == '"Foo.Bar"."Baz.Gurk"'
+	with pytest.raises(TypeError):
+		postsql.Table(("foo", "bar", "baz"))
 	assert table != postsql.Table('"Foo.Bar"."Baz"')
 	assert table != postsql.View('"Foo.Bar".baz')
 	assert postsql.Table(table.name) == table

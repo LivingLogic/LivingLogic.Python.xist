@@ -529,7 +529,7 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield Schema.fromnames((r.nspname,), self)
+			yield Schema((r.nspname,), self)
 
 	def domains(self, cursor=None, schema=None, name=None, internal=False):
 		query = _domainquery(
@@ -539,7 +539,7 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield Domain.fromnames((r.nspname, r.typname), self)
+			yield Domain((r.nspname, r.typname), self)
 
 	def tables(self, cursor=None, schema=None, name=None, internal=False):
 		query = _relquery(
@@ -550,7 +550,7 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield Table.fromnames((r.nspname, r.relname), self)
+			yield Table((r.nspname, r.relname), self)
 
 	def table_columns(self, cursor=None, schema=None, tablename=None, columnname=None, internal=False):
 		query = _attquery(
@@ -562,7 +562,7 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield Table.Column.fromnames((r.nspname, r.relname, r.attname), self)
+			yield Table.Column((r.nspname, r.relname, r.attname), self)
 
 	def indexes(self, cursor=None, schema=None, tablename=None, indexname=None, internal=False):
 		query = _indquery(
@@ -573,7 +573,7 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield Index.fromnames((r.nspname, r.relname), self)
+			yield Index((r.nspname, r.relname), self)
 
 	def triggers(self, cursor=None, schema=None, tablename=None, triggername=None, internal=False):
 		query = _tgquery(
@@ -584,7 +584,7 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield Trigger.fromnames((r.nspname, r.relname, r.tgname), self)
+			yield Trigger((r.nspname, r.relname, r.tgname), self)
 
 	def pks(self, cursor=None, schema=None, tablename=None, conname=None, internal=False):
 		query = _conquery(
@@ -596,7 +596,7 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield PrimaryKey.fromnames((r.nspname, r.relname, r.conname), self)
+			yield PrimaryKey((r.nspname, r.relname, r.conname), self)
 
 	def fks(self, cursor=None, schema=None, tablename=None, conname=None, internal=False):
 		query = _conquery(
@@ -608,7 +608,7 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield ForeignKey.fromnames((r.nspname, r.relname, r.conname), self)
+			yield ForeignKey((r.nspname, r.relname, r.conname), self)
 
 	def unique_constraints(self, cursor=None, schema=None, tablename=None, conname=None, internal=False):
 		query = _conquery(
@@ -620,7 +620,7 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield UniqueConstraint.fromnames((r.nspname, r.relname, r.conname), self)
+			yield UniqueConstraint((r.nspname, r.relname, r.conname), self)
 
 	def check_constraints(self, cursor=None, schema=None, tablename=None, conname=None, internal=False):
 		query = _conquery(
@@ -632,7 +632,7 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield CheckConstraint.fromnames((r.nspname, r.relname, r.conname), self)
+			yield CheckConstraint((r.nspname, r.relname, r.conname), self)
 
 	def constraints(self, cursor=None, schema=None, tablename=None, conname=None, internal=False):
 		query = _conquery(
@@ -646,7 +646,7 @@ class Connection(psycopg.Connection):
 		)
 		for r in query.execute(cursor or self.cursor()):
 			type = Constraint.types[r.contype]
-			yield type.fromnames((r.nspname, r.relname, r.conname), self)
+			yield type((r.nspname, r.relname, r.conname), self)
 
 	def views(self, cursor=None, schema=None, name=None, internal=False):
 		query = _relquery(
@@ -657,7 +657,7 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield View.fromnames((r.nspname, r.relname), self)
+			yield View((r.nspname, r.relname), self)
 
 	def view_columns(self, cursor=None, schema=None, viewname=None, columnname=None, internal=False):
 		query = _attquery(
@@ -669,7 +669,7 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield View.Column.fromnames((r.nspname, r.relname, r.attname), self)
+			yield View.Column((r.nspname, r.relname, r.attname), self)
 
 	def mviews(self, cursor=None, schema=None, name=None, internal=False):
 		query = _relquery(
@@ -680,7 +680,7 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield MaterializedView.fromnames((r.nspname, r.relname), self)
+			yield MaterializedView((r.nspname, r.relname), self)
 
 	def mview_columns(self, cursor=None, schema=None, viewname=None, columnname=None, internal=False):
 		query = _attquery(
@@ -692,7 +692,7 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield MaterializedView.Column.fromnames((r.nspname, r.relname, r.attname), self)
+			yield MaterializedView.Column((r.nspname, r.relname, r.attname), self)
 
 	def sequences(self, cursor=None, schema=None, name=None, internal=False):
 		query = _relquery(
@@ -703,7 +703,7 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield Sequence.fromnames((r.nspname, r.relname), self)
+			yield Sequence((r.nspname, r.relname), self)
 
 	def callables(self, cursor=None, schema=None, name=None, internal=False):
 		query = _proquery(
@@ -715,7 +715,7 @@ class Connection(psycopg.Connection):
 		)
 		for r in query.execute(cursor or self.cursor()):
 			type = CallableObject.types[r.prokind]
-			yield type.fromnames((r.nspname, r.proname), self)
+			yield type((r.nspname, r.proname), self)
 
 	def procedures(self, cursor=None, schema=None, name=None, internal=False):
 		query = _proquery(
@@ -726,7 +726,7 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield Procedure.fromnames((r.nspname, r.proname), self)
+			yield Procedure((r.nspname, r.proname), self)
 
 	def functions(self, cursor=None, schema=None, name=None, internal=False):
 		query = _proquery(
@@ -737,7 +737,7 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield Function.fromnames((r.nspname, r.proname), self)
+			yield Function((r.nspname, r.proname), self)
 
 	def objects(self):
 		done = set()
@@ -747,28 +747,28 @@ class Connection(psycopg.Connection):
 
 	def object_from_identity(self, type, name, args, typtype, contype):
 		if type == "schema":
-			return Schema.fromnames(name, self)
+			return Schema(name, self)
 		elif type == "table":
-			return Table.fromnames(name, self)
+			return Table(name, self)
 		elif type == "table constraint" and contype in Constraint.types:
 			type = Constraint.types[contype]
-			return type.fromnames(name, self)
+			return type(name, self)
 		elif type == "table column":
-			return Table.Column.fromnames(name, self)
+			return Table.Column(name, self)
 		elif type == "view":
-			return View.fromnames(name, self)
+			return View(name, self)
 		elif type == "view column":
-			return View.Column.fromnames(name, self)
+			return View.Column(name, self)
 		elif type == "materialized view":
-			return MaterializedView.fromnames(name, self)
+			return MaterializedView(name, self)
 		elif type == "materialized view column":
-			return MaterializedView.Column.fromnames(name, self)
+			return MaterializedView.Column(name, self)
 		elif type == "trigger":
-			return Trigger.fromnames(name, self)
+			return Trigger(name, self)
 		elif type == "index":
-			return Index.fromnames(name, self)
+			return Index(name, self)
 		elif type == "sequence":
-			return Sequence.fromnames(name, self)
+			return Sequence(name, self)
 		elif type == "type" and typtype == "d":
 			# For types Postgres returns the complete name as one item in SQL syntax
 			return Domain(name[0], self)
@@ -910,27 +910,22 @@ class Object:
 
 	def __init__(self, name, connection=None):
 		"""
-		Create an object from its qualified name ``name`` in SQL syntax.
+		Create an object from its name ``name``.
 
-		``name`` will be split via :func:`splitname`, so
-		``Table('my_schema."Order"')`` references the table ``Order``, and
-		``Table("my_schema.Order")`` references the table ``order``.
+		``name`` can be the qualified name in SQL syntax, which will be split
+		via :func:`splitname`. So ``Table('my_schema."Order"')`` references the
+		table ``Order``, and ``Table("my_schema.Order")`` references the table
+		``order``.
+
+		``name`` can also be a tuple (or any other iterable) containing the parts
+		of the name as they are stored in the database, i.e. they will be
+		neither split nor converted to lowercase. So
+		``Table(("my_schema", "Order"))`` references the table ``Order``.
 		"""
-		self.names = self.__class__.names._make(splitname(name))
+		if isinstance(name, str):
+			name = splitname(name)
+		self.names = self.__class__.names._make(name)
 		self.connection = connection
-
-	@classmethod
-	def fromnames(cls, names, connection=None):
-		"""
-		Create an object from the parts of its name.
-
-		``names`` must contain the parts as they are stored in the database,
-		i.e. they will be neither split nor converted to lowercase.
-		"""
-		self = cls.__new__(cls)
-		self.names = cls.names._make(names)
-		self.connection = connection
-		return self
 
 	@property
 	def name(self):
@@ -1117,7 +1112,7 @@ class CommentObject(Object):
 		return sql
 
 	def object(self, connection=None):
-		return self.Object.fromnames(self.names, connection or self.connection)
+		return self.Object(self.names, connection or self.connection)
 
 	def references(self, connection=None):
 		yield self.object(connection)
@@ -1125,7 +1120,7 @@ class CommentObject(Object):
 
 class CommentedObject(Object):
 	def comment(self, connection=None):
-		return self.Comment.fromnames(self.names, connection or self.connection)
+		return self.Comment(self.names, connection or self.connection)
 
 	def address(self, connection=None):
 		cursor = self.getcursor(connection)
@@ -1150,7 +1145,7 @@ class CommentedObject(Object):
 
 	def referencedby(self, connection=None):
 		connection = self.getconnection(connection)
-		yield self.Comment.fromnames(self.names, connection)
+		yield self.Comment(self.names, connection)
 		yield from super().referencedby(connection)
 
 
@@ -1263,7 +1258,7 @@ Schema.Comment.Object = Schema
 
 class CommentedSchemaObject(CommentedObject):
 	def schema(self, connection=None):
-		return Schema.fromnames((self.names.schema,), connection or self.connection)
+		return Schema((self.names.schema,), connection or self.connection)
 
 	def ______references(self, connection=None):
 		yield self.schema(connection)
@@ -1421,7 +1416,7 @@ class Table(CommentedSchemaObject):
 			relkind = "r"
 
 		def table(self, connection=None):
-			return Table.fromnames((self.names.schema, self.names.relation), connection or self.connection)
+			return Table((self.names.schema, self.names.relation), connection or self.connection)
 
 		def ____________references(self, connection=None):
 			yield self.table(connection)
@@ -1485,7 +1480,7 @@ class Table(CommentedSchemaObject):
 		if r is None:
 			return None
 		else:
-			return PrimaryKey.fromnames((*self.names, r.conname), cursor.connection)
+			return PrimaryKey((*self.names, r.conname), cursor.connection)
 
 	def fks(self, connection=None):
 		connection = self.getconnection(connection)
@@ -1710,7 +1705,7 @@ class Trigger(CommentedSchemaObject):
 		return sql
 
 	def table(self, connection=None):
-		return Table.fromnames((self.names.schema, self.names.table), connection or self.connection)
+		return Table((self.names.schema, self.names.table), connection or self.connection)
 
 	def ____________references(self, connection=None):
 		yield self.table(connection)
@@ -1810,7 +1805,7 @@ class Constraint(CommentedSchemaObject):
 		raise NotImplementedError
 
 	def table(self, connection=None):
-		return Table.fromnames((self.names.schema, self.names.table), connection or self.connection)
+		return Table((self.names.schema, self.names.table), connection or self.connection)
 
 	def _________________references(self, connection=None):
 		yield self.table(connection)
@@ -1930,7 +1925,7 @@ class View(CommentedSchemaObject):
 			relkind = "v"
 
 		def view(self, connection=None):
-			return View.fromnames((self.names.schema, self.names.relation), connection or self.connection)
+			return View((self.names.schema, self.names.relation), connection or self.connection)
 
 		def ________________references(self, connection=None):
 			yield self.view(connection)
@@ -2003,7 +1998,7 @@ class MaterializedView(View):
 			relkind = "m"
 
 		def view(self, connection=None):
-			return MaterializedView.fromnames((self.names.schema, self.names.relation), connection or self.connection)
+			return MaterializedView((self.names.schema, self.names.relation), connection or self.connection)
 
 	def columns(self, connection=None):
 		connection = self.getconnection(connection)
