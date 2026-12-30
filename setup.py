@@ -319,7 +319,7 @@ args = dict(
 	],
 	extras_require={
 		"oracle": ["oracledb >= 26.0.0"],
-		"postgres": ["psycopg[binary] >= 3.0.5"],
+		"postgres": ["psycopg[binary] >= 3.3"],
 		"proctitle": ["setproctitle >= 1.1.8"],
 		"html": ["lxml >= 4.3.4"],
 		"requests": ["requests >= 2.22.0"],

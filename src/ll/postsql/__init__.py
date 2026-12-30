@@ -33,6 +33,7 @@ __ https://www.postgresql.org/
 
 import datetime, collections, errno
 from collections import abc
+from string import templatelib
 
 import psycopg
 from psycopg import rows, errors
@@ -103,10 +104,26 @@ def sqlstr(s):
 	return f"'{s}'"
 
 
+def _join(sep, templates):
+	"""
+	Join the template strings in ``templates`` with ``sep`` between them.
+	"""
+	result = t""
+	for (i, template) in enumerate(templates):
+		if i:
+			result += sep
+		result += template
+	return result
+
+
 class _SQL:
 	"""
 	Helper class for constructing SQL queries.
+
+	All parts of the query must be template strings. Values interpolated into
+	these template strings will be passed to the database as query parameters.
 	"""
+
 	def __init__(self, select=None, from_=None, join=None, leftjoin=None, where=None, orderby=None):
 		self.selects = []
 		self.froms = []
@@ -114,62 +131,58 @@ class _SQL:
 		self.leftjoins = []
 		self.wheres = []
 		self.orderbys = []
-		self.params = []
 		if select is not None:
-			if isinstance(select, str):
+			if isinstance(select, templatelib.Template):
 				self.selects.append(select)
 			else:
 				self.selects.extend(select)
 		if from_ is not None:
-			if isinstance(from_, str):
+			if isinstance(from_, templatelib.Template):
 				self.froms.append(from_)
 			else:
 				self.froms.extend(from_)
 		if join is not None:
-			if isinstance(join, str):
+			if isinstance(join, templatelib.Template):
 				self.joins.append(join)
 			else:
 				self.joins.extend(join)
 		if leftjoin is not None:
-			if isinstance(leftjoin, str):
+			if isinstance(leftjoin, templatelib.Template):
 				self.leftjoins.append(leftjoin)
 			else:
 				self.leftjoins.extend(leftjoin)
 		if where is not None:
-			if isinstance(where, str):
+			if isinstance(where, templatelib.Template):
 				self.wheres.append(where)
 			else:
 				self.wheres.extend(where)
 		if orderby is not None:
-			if isinstance(orderby, str):
+			if isinstance(orderby, templatelib.Template):
 				self.orderbys.append(orderby)
 			else:
 				self.orderbys.extend(orderby)
 
-	def __str__(self):
-		selects = ", ".join(self.selects)
-		froms = ", ".join(self.froms)
-		joins = " ".join(f"join {j}" for j in self.joins)
-		if joins:
-			joins = f" {joins}"
-		leftjoins = ", ".join(f"left outer join {j}" for j in self.leftjoins)
-		if leftjoins:
-			leftjoins = f" {leftjoins}"
+	def template(self):
+		"""
+		Return the complete query as a template string.
+		"""
+		selects = _join(t", ", self.selects)
+		froms = _join(t", ", self.froms)
+		query = t"select {selects:q} from {froms:q}"
+		for join in self.joins:
+			query += t" join {join:q}"
+		for join in self.leftjoins:
+			query += t" left outer join {join:q}"
 		if self.wheres:
-			if len(self.wheres) > 1:
-				wheres = " and ".join(f"({w})" for w in self.wheres)
-			else:
-				wheres = self.wheres[0]
-			wheres = f" where {wheres}"
-		else:
-			wheres = ""
-		orderbys = ", ".join(self.orderbys)
-		if orderbys:
-			orderbys = f" order by {orderbys}"
-		return f"select {selects} from {froms}{joins}{leftjoins}{wheres}{orderbys}"
+			wheres = _join(t" and ", [t"({where:q})" for where in self.wheres])
+			query += t" where {wheres:q}"
+		if self.orderbys:
+			orderbys = _join(t", ", self.orderbys)
+			query += t" order by {orderbys:q}"
+		return query
 
 	def execute(self, cursor):
-		cursor.execute(str(self), tuple(self.params))
+		cursor.execute(self.template())
 		return cursor
 
 	def select(self, *expressions):
@@ -196,173 +209,152 @@ class _SQL:
 		self.orderbys.extend(orderbys)
 		return self
 
-	def param(self, *params):
-		self.params.extend(params)
-		return self
-
 
 def _where_nsp_internal(sql, internal):
 	if internal is not None:
 		if internal:
-			sql.where("n.nspname like 'pg_%%' or n.nspname = 'information_schema'")
+			sql.where(t"n.nspname like 'pg_%' or n.nspname = 'information_schema'")
 		else:
-			sql.where("n.nspname not like 'pg_%%'", "n.nspname != 'information_schema'")
+			sql.where(t"n.nspname not like 'pg_%'", t"n.nspname != 'information_schema'")
 
 
-def _where(sql, fieldname, fieldvalue, orderby=None):
-	if fieldvalue is not None:
-		if isinstance(fieldvalue, str):
-			sql.where(f"{fieldname} = %s").param(fieldvalue)
+def _where(sql, field, value, orderby=None):
+	if value is not None:
+		if isinstance(value, str):
+			sql.where(t"{field:q} = {value}")
 			return
 		else:
-			sql.where(f"{fieldname} = any(%s)").param(fieldvalue)
-	sql.order_by(orderby or fieldname)
-
-
-def _where_domain(sql, domain):
-	if domain is not None:
-		if isinstance(domain, str):
-			sql.where("t.typname = %s").param(domain)
-			return
-		else:
-			sql.where("t.typname = any(%s)").param(domain)
-	sql.order_by("t.typname")
-
-
-def _where_rel(sql, rel):
-	if rel is not None:
-		if isinstance(rel, str):
-			sql.where("r.relname = %s").param(rel)
-			return
-		else:
-			sql.where("r.relname = any(%s)").param(rel)
-	sql.order_by("r.relname")
+			sql.where(t"{field:q} = any({value})")
+	sql.order_by(orderby or field)
 
 
 def _schemaquery(*fields, nsp=None, internal=False):
 	sql = _SQL(
 		select=fields,
-		from_="pg_catalog.pg_namespace n"
+		from_=t"pg_catalog.pg_namespace n"
 	)
 	_where_nsp_internal(sql, internal)
-	_where(sql, "n.nspname", nsp)
+	_where(sql, t"n.nspname", nsp)
 	return sql
 
 
 def _domainquery(*fields, nsp=None, domain=None, internal=False):
 	sql = _SQL(
 		select=fields,
-		from_="pg_catalog.pg_namespace n",
-		join="pg_catalog.pg_type t on n.oid = t.typnamespace",
-		where="t.typtype = 'd'",
+		from_=t"pg_catalog.pg_namespace n",
+		join=t"pg_catalog.pg_type t on n.oid = t.typnamespace",
+		where=t"t.typtype = 'd'",
 	)
 	_where_nsp_internal(sql, internal)
-	_where(sql, "n.nspname", nsp)
-	_where(sql, "t.typname", domain)
+	_where(sql, t"n.nspname", nsp)
+	_where(sql, t"t.typname", domain)
 	return sql
 
 
 def _relquery(*fields, relkind, nsp=None, rel=None, internal=None):
 	sql = _SQL(
 		select=fields,
-		from_="pg_catalog.pg_namespace n",
-		join="pg_catalog.pg_class r on n.oid = r.relnamespace",
-		where=(f"r.relkind = '{relkind}'", ),
+		from_=t"pg_catalog.pg_namespace n",
+		join=t"pg_catalog.pg_class r on n.oid = r.relnamespace",
+		where=(t"r.relkind = {relkind}", ),
 	)
 	_where_nsp_internal(sql, internal)
-	_where(sql, "n.nspname", nsp)
-	_where(sql, "r.relname", rel)
+	_where(sql, t"n.nspname", nsp)
+	_where(sql, t"r.relname", rel)
 	return sql
 
 
 def _proquery(*fields, prokind, nsp=None, pro=None, lan=False, internal=None):
 	sql = _SQL(
 		select=fields,
-		from_="pg_catalog.pg_namespace n",
-		join="pg_catalog.pg_proc p on n.oid = p.pronamespace",
+		from_=t"pg_catalog.pg_namespace n",
+		join=t"pg_catalog.pg_proc p on n.oid = p.pronamespace",
 	)
 	if lan:
-		sql.join("pg_catalog.pg_language l on p.prolang = l.oid")
+		sql.join(t"pg_catalog.pg_language l on p.prolang = l.oid")
 	if prokind is not None:
-		sql.where(f"p.prokind {prokind}")
+		if isinstance(prokind, str):
+			sql.where(t"p.prokind = {prokind}")
+		else:
+			sql.where(t"p.prokind = any({prokind})")
 	_where_nsp_internal(sql, internal)
-	_where(sql, "n.nspname", nsp)
-	_where(sql, "p.proname", pro)
+	_where(sql, t"n.nspname", nsp)
+	_where(sql, t"p.proname", pro)
 	return sql
 
 
 def _indquery(*fields, nsp=None, rel=None, ind=None, internal=None):
 	sql = _SQL(
 		select=fields,
-		from_="pg_catalog.pg_namespace n",
+		from_=t"pg_catalog.pg_namespace n",
 		join=(
-			"pg_catalog.pg_class c on n.oid = c.relnamespace",
-			"pg_catalog.pg_index i on c.oid = i.indexrelid",
+			t"pg_catalog.pg_class c on n.oid = c.relnamespace",
+			t"pg_catalog.pg_index i on c.oid = i.indexrelid",
 		),
-		where="not i.indisprimary",
+		where=t"not i.indisprimary",
 	)
 	_where_nsp_internal(sql, internal)
-	_where(sql, "n.nspname", nsp)
+	_where(sql, t"n.nspname", nsp)
 	if rel is not None:
-		sql.join("pg_catalog.pg_class ct on i.indrelid = ct.oid")
-		_where(sql, "ct.relname", rel)
-	_where(sql, "c.relname", ind)
+		sql.join(t"pg_catalog.pg_class ct on i.indrelid = ct.oid")
+		_where(sql, t"ct.relname", rel)
+	_where(sql, t"c.relname", ind)
 	return sql
 
 
 def _attquery(*fields, relkind, nsp=None, rel=None, att=None, internal=None):
 	sql = _SQL(
 		select=fields,
-		from_="pg_catalog.pg_namespace n",
+		from_=t"pg_catalog.pg_namespace n",
 		join=(
-			"pg_catalog.pg_class c on n.oid = c.relnamespace",
-			"pg_catalog.pg_attribute a on c.oid = a.attrelid",
+			t"pg_catalog.pg_class c on n.oid = c.relnamespace",
+			t"pg_catalog.pg_attribute a on c.oid = a.attrelid",
 		),
 		where=(
-			"a.attnum > 0",
-			"not a.attisdropped",
-			f"c.relkind = '{relkind}'"
+			t"a.attnum > 0",
+			t"not a.attisdropped",
+			t"c.relkind = {relkind}",
 		)
 	)
 	_where_nsp_internal(sql, internal)
-	_where(sql, "n.nspname", nsp)
-	_where(sql, "c.relname", rel)
-	_where(sql, "a.attname", att, "a.attnum")
+	_where(sql, t"n.nspname", nsp)
+	_where(sql, t"c.relname", rel)
+	_where(sql, t"a.attname", att, t"a.attnum")
 	return sql
 
 
 def _tgquery(*fields, nsp=False, rel=False, tg=False, internal=None):
 	sql = _SQL(
 		select=fields,
-		from_="pg_catalog.pg_namespace n",
+		from_=t"pg_catalog.pg_namespace n",
 		join=(
-			"pg_catalog.pg_class c on n.oid = c.relnamespace",
-			"pg_catalog.pg_trigger t on c.oid = t.tgrelid",
+			t"pg_catalog.pg_class c on n.oid = c.relnamespace",
+			t"pg_catalog.pg_trigger t on c.oid = t.tgrelid",
 		),
-		where="not t.tgisinternal"
+		where=t"not t.tgisinternal"
 	)
 	_where_nsp_internal(sql, internal)
-	_where(sql, "n.nspname", nsp)
-	_where(sql, "c.relname", rel)
-	_where(sql, "t.tgname", tg)
+	_where(sql, t"n.nspname", nsp)
+	_where(sql, t"c.relname", rel)
+	_where(sql, t"t.tgname", tg)
 	return sql
 
 
 def _conquery(*fields, contype=None, nsp=None, rel=None, con=None, internal=None):
 	sql = _SQL(
 		select=fields,
-		from_="pg_catalog.pg_namespace n",
+		from_=t"pg_catalog.pg_namespace n",
 		join=(
-			"pg_catalog.pg_constraint c on c.connamespace = n.oid",
-			"pg_catalog.pg_class r on c.conrelid = r.oid",
+			t"pg_catalog.pg_constraint c on c.connamespace = n.oid",
+			t"pg_catalog.pg_class r on c.conrelid = r.oid",
 		)
 	)
 	if contype is not None:
-		sql.where(f"contype = '{contype}'")
+		sql.where(t"contype = {contype}")
 	_where_nsp_internal(sql, internal)
-	_where(sql, "n.nspname", nsp)
-	_where(sql, "r.relname", rel)
-	_where(sql, "c.conname", con)
+	_where(sql, t"n.nspname", nsp)
+	_where(sql, t"r.relname", rel)
+	_where(sql, t"c.conname", con)
 	return sql
 
 
@@ -441,7 +433,7 @@ class Connection(psycopg.Connection):
 
 	def schemas(self, cursor=None, schema=None, internal=False):
 		query = _schemaquery(
-			"nspname",
+			t"nspname",
 			nsp=schema,
 			internal=internal,
 		)
@@ -450,7 +442,7 @@ class Connection(psycopg.Connection):
 
 	def domains(self, cursor=None, schema=None, name=None, internal=False):
 		query = _domainquery(
-			"n.nspname || '.' || t.typname as name",
+			t"n.nspname || '.' || t.typname as name",
 			nsp=schema,
 			domain=name,
 			internal=internal,
@@ -460,7 +452,7 @@ class Connection(psycopg.Connection):
 
 	def tables(self, cursor=None, schema=None, name=None, internal=False):
 		query = _relquery(
-			"n.nspname || '.' || r.relname as name",
+			t"n.nspname || '.' || r.relname as name",
 			relkind="r",
 			nsp=schema,
 			rel=name,
@@ -471,7 +463,7 @@ class Connection(psycopg.Connection):
 
 	def table_columns(self, cursor=None, schema=None, tablename=None, columnname=None, internal=False):
 		query = _attquery(
-			"n.nspname || '.' || c.relname || '.' || a.attname as name",
+			t"n.nspname || '.' || c.relname || '.' || a.attname as name",
 			relkind="r",
 			nsp=schema,
 			rel=tablename,
@@ -483,7 +475,7 @@ class Connection(psycopg.Connection):
 
 	def indexes(self, cursor=None, schema=None, tablename=None, indexname=None, internal=False):
 		query = _indquery(
-			"n.nspname || '.' || c.relname as name",
+			t"n.nspname || '.' || c.relname as name",
 			nsp=schema,
 			rel=tablename,
 			ind=indexname,
@@ -494,7 +486,7 @@ class Connection(psycopg.Connection):
 
 	def triggers(self, cursor=None, schema=None, tablename=None, triggername=None, internal=False):
 		query = _tgquery(
-			"n.nspname || '.' || c.relname || '.' || t.tgname as name",
+			t"n.nspname || '.' || c.relname || '.' || t.tgname as name",
 			nsp=schema,
 			rel=tablename,
 			tg=triggername,
@@ -505,7 +497,7 @@ class Connection(psycopg.Connection):
 
 	def pks(self, cursor=None, schema=None, tablename=None, conname=None, internal=False):
 		query = _conquery(
-			"n.nspname || '.' || r.relname || '.' || c.conname as name",
+			t"n.nspname || '.' || r.relname || '.' || c.conname as name",
 			contype="p",
 			nsp=schema,
 			rel=tablename,
@@ -517,7 +509,7 @@ class Connection(psycopg.Connection):
 
 	def fks(self, cursor=None, schema=None, tablename=None, conname=None, internal=False):
 		query = _conquery(
-			"n.nspname || '.' || r.relname || '.' || c.conname as name",
+			t"n.nspname || '.' || r.relname || '.' || c.conname as name",
 			contype="f",
 			nsp=schema,
 			rel=tablename,
@@ -529,7 +521,7 @@ class Connection(psycopg.Connection):
 
 	def unique_constraints(self, cursor=None, schema=None, tablename=None, conname=None, internal=False):
 		query = _conquery(
-			"n.nspname || '.' || r.relname || '.' || c.conname as name",
+			t"n.nspname || '.' || r.relname || '.' || c.conname as name",
 			contype="u",
 			nsp=schema,
 			rel=tablename,
@@ -541,7 +533,7 @@ class Connection(psycopg.Connection):
 
 	def check_constraints(self, cursor=None, schema=None, tablename=None, conname=None, internal=False):
 		query = _conquery(
-			"n.nspname || '.' || r.relname || '.' || c.conname as name",
+			t"n.nspname || '.' || r.relname || '.' || c.conname as name",
 			contype="c",
 			nsp=schema,
 			rel=tablename,
@@ -553,8 +545,8 @@ class Connection(psycopg.Connection):
 
 	def constraints(self, cursor=None, schema=None, tablename=None, conname=None, internal=False):
 		query = _conquery(
-			"c.contype",
-			"n.nspname || '.' || r.relname || '.' || c.conname as name",
+			t"c.contype",
+			t"n.nspname || '.' || r.relname || '.' || c.conname as name",
 			nsp=schema,
 			rel=tablename,
 			con=conname,
@@ -566,7 +558,7 @@ class Connection(psycopg.Connection):
 
 	def views(self, cursor=None, schema=None, name=None, internal=False):
 		query = _relquery(
-			"n.nspname || '.' || r.relname as name",
+			t"n.nspname || '.' || r.relname as name",
 			relkind="v",
 			nsp=schema,
 			rel=name,
@@ -577,7 +569,7 @@ class Connection(psycopg.Connection):
 
 	def view_columns(self, cursor=None, schema=None, viewname=None, columnname=None, internal=False):
 		query = _attquery(
-			"n.nspname || '.' || c.relname || '.' || a.attname as name",
+			t"n.nspname || '.' || c.relname || '.' || a.attname as name",
 			relkind="v",
 			nsp=schema,
 			rel=viewname,
@@ -589,7 +581,7 @@ class Connection(psycopg.Connection):
 
 	def sequences(self, cursor=None, schema=None, name=None, internal=False):
 		query = _relquery(
-			"n.nspname || '.' || r.relname as name",
+			t"n.nspname || '.' || r.relname as name",
 			relkind="S",
 			nsp=schema,
 			rel=name,
@@ -600,8 +592,8 @@ class Connection(psycopg.Connection):
 
 	def callables(self, cursor=None, schema=None, name=None, internal=False):
 		query = _proquery(
-			"p.prokind", "n.nspname || '.' || p.proname as name",
-			prokind="in ('f', 'p')",
+			t"p.prokind", t"n.nspname || '.' || p.proname as name",
+			prokind=["f", "p"],
 			nsp=schema,
 			pro=name,
 			internal=internal,
@@ -612,8 +604,8 @@ class Connection(psycopg.Connection):
 
 	def procedures(self, cursor=None, schema=None, name=None, internal=False):
 		query = _proquery(
-			"n.nspname || '.' || p.proname as name",
-			prokind="= 'p'",
+			t"n.nspname || '.' || p.proname as name",
+			prokind="p",
 			nsp=schema,
 			pro=name,
 			internal=internal,
@@ -623,8 +615,8 @@ class Connection(psycopg.Connection):
 
 	def functions(self, cursor=None, schema=None, name=None, internal=False):
 		query = _proquery(
-			"n.nspname || '.' || p.proname as name",
-			prokind="= 'f'",
+			t"n.nspname || '.' || p.proname as name",
+			prokind="f",
 			nsp=schema,
 			pro=name,
 			internal=internal,
@@ -833,7 +825,7 @@ class Object:
 		if len(id) == 2:
 			id = id + (0,)
 		cursor = connection.cursor()
-		cursor.execute("""
+		cursor.execute(t"""
 			select distinct
 				(pg_identify_object_as_address(d.refclassid, d.refobjid, d.refobjsubid)).*,
 				t.typtype,
@@ -847,14 +839,14 @@ class Object:
 			left outer join
 				pg_catalog.pg_class r on d.refclassid = 'pg_class'::regclass and r.oid = d.refobjid and d.refobjsubid = 0
 			where
-				d.classid=%s and
-				d.objid=%s and
-				d.objsubid=%s and
+				d.classid = {id[0]} and
+				d.objid = {id[1]} and
+				d.objsubid = {id[2]} and
 				d.refclassid != 'pg_rewrite'::regclass and
-				d.deptype = ANY('{n,a}') and
+				d.deptype = any('{{n,a}}') and
 				(t.typtype is null or t.typtype = 'd') and
 				(r.relkind is null or r.relkind != 't')
-		""", id)
+		""")
 		for r in cursor:
 			try:
 				yield connection.object_from_identity(*r)
@@ -888,7 +880,7 @@ class Object:
 		if len(id) == 2:
 			id = id + (0,)
 		cursor = connection.cursor()
-		cursor.execute("""
+		cursor.execute(t"""
 			select distinct
 				(pg_identify_object_as_address(d.classid, d.objid, d.objsubid)).*,
 				t.typtype,
@@ -902,14 +894,14 @@ class Object:
 			left outer join
 				pg_catalog.pg_class r on d.classid = 'pg_class'::regclass and r.oid = d.objid and d.objsubid = 0
 			where
-				d.refclassid=%s and
-				d.refobjid=%s and
-				d.refobjsubid=%s and
+				d.refclassid = {id[0]} and
+				d.refobjid = {id[1]} and
+				d.refobjsubid = {id[2]} and
 				d.classid != 'pg_rewrite'::regclass and
-				d.deptype = ANY('{n,a}') and
+				d.deptype = any('{{n,a}}') and
 				(t.typtype is null or t.typtype = 'd') and
 				(r.relkind is null or r.relkind != 't')
-		""", id)
+		""")
 		for r in cursor:
 			try:
 				yield connection.object_from_identity(*r)
@@ -1020,11 +1012,11 @@ class Schema(CommentedObject):
 		id = collections.namedtuple("SchemaCommentID", ["type", "object"])
 
 		def _query(self, cursor):
-			query = _schemaquery("obj_description(oid, 'pg_namespace') as comment", nsp=self.names[0])
+			query = _schemaquery(t"obj_description(oid, 'pg_namespace') as comment", nsp=self.names.schema)
 			query.execute(cursor)
 
 	def _identify(self, cursor):
-		_schemaquery("'pg_namespace'::regclass::int", "oid", nsp=self.names[0]).execute(cursor)
+		_schemaquery(t"'pg_namespace'::regclass::int", t"oid", nsp=self.names.schema).execute(cursor)
 
 	def domains(self, connection=None):
 		return self.getconnection(connection).domains(schema=self.names.schema)
@@ -1130,7 +1122,7 @@ class Domain(CommentedSchemaObject):
 
 		def _query(self, cursor):
 			query = _domainquery(
-				"obj_description(t.oid, 'pg_type') as comment",
+				t"obj_description(t.oid, 'pg_type') as comment",
 				nsp=self.names.schema,
 				domain=self.names.domain
 			)
@@ -1138,8 +1130,8 @@ class Domain(CommentedSchemaObject):
 
 	def _identify(self, cursor):
 		query = _domainquery(
-			"'pg_type'::regclass::int",
-			"t.oid",
+			t"'pg_type'::regclass::int",
+			t"t.oid",
 			nsp=self.names.schema,
 			domain=self.names.domain,
 		)
@@ -1148,8 +1140,8 @@ class Domain(CommentedSchemaObject):
 	def createsql(self, connection=None):
 		cursor = self.getcursor(connection)
 		query = _domainquery(
-			"typnotnull",
-			"pg_catalog.format_type(typbasetype, typtypmod) as domain_def",
+			t"typnotnull",
+			t"pg_catalog.format_type(typbasetype, typtypmod) as domain_def",
 			nsp=self.names.schema,
 			domain=self.names.domain,
 		)
@@ -1168,29 +1160,29 @@ class ColumnObject(CommentedSchemaObject):
 	class Comment(CommentObject):
 		def _query(self, cursor):
 			query = _attquery(
-				"col_description(c.oid, a.attnum) as comment",
+				t"col_description(c.oid, a.attnum) as comment",
 				relkind=self.relkind,
 				nsp=self.names.schema,
-				rel=self.names[1], # Might be "table" or "view"
+				rel=self.names.relation,
 				att=self.names.column,
 			)
 			query.execute(cursor)
 
 	def _identify(self, cursor):
 		query = _attquery(
-			"'pg_class'::regclass::int",
-			"c.oid",
-			"a.attnum",
+			t"'pg_class'::regclass::int",
+			t"c.oid",
+			t"a.attnum",
 			relkind=self.relkind,
 			nsp=self.names.schema,
-			rel=self.names[1], # Might be "table" or "view"
+			rel=self.names.relation,
 			att=self.names.column,
 		)
 		query.execute(cursor)
 
 	def _info(self, connection):
 		cursor = self.getcursor(connection)
-		cursor.execute(f"""
+		cursor.execute(t"""
 			select
 				a.attnotnull,
 				pg_catalog.format_type(a.atttypid, a.atttypmod) as column_type,
@@ -1207,13 +1199,13 @@ class ColumnObject(CommentedSchemaObject):
 				pg_catalog.pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum and a.atthasdef
 			where
 				n.oid = c.relnamespace and
-				c.relkind = '{self.relkind}' and
-				n.nspname = %s and
-				c.relname = %s and
-				a.attname = %s
+				c.relkind = {self.relkind} and
+				n.nspname = {self.names.schema} and
+				c.relname = {self.names.relation} and
+				a.attname = {self.names.column}
 			order by
 				attnum
-		""", self.names)
+		""")
 		return cursor.fetchone()
 
 	def datatype(self, connection=None):
@@ -1247,7 +1239,7 @@ class Table(CommentedSchemaObject):
 
 		def _query(self, cursor):
 			query = _relquery(
-				"obj_description(r.oid, 'pg_class') as comment",
+				t"obj_description(r.oid, 'pg_class') as comment",
 				relkind="r",
 				nsp=self.names.schema,
 				rel=self.names.table,
@@ -1256,13 +1248,13 @@ class Table(CommentedSchemaObject):
 
 	class Column(ColumnObject):
 		type = "table column"
-		names = collections.namedtuple("TableColumnNames", ["schema", "table", "column"])
+		names = collections.namedtuple("TableColumnNames", ["schema", "relation", "column"])
 		id = collections.namedtuple("TableColumnID", ["type", "object", "index"])
 		relkind = "r"
 
 		class Comment(ColumnObject.Comment):
 			type = "table column comment"
-			names = collections.namedtuple("TableColumnCommentNames", ["schema", "table", "column"])
+			names = collections.namedtuple("TableColumnCommentNames", ["schema", "relation", "column"])
 			id = collections.namedtuple("TableColumnCommentID", ["type", "object", "index"])
 			relkind = "r"
 
@@ -1274,7 +1266,7 @@ class Table(CommentedSchemaObject):
 
 		def addsql(self, connection=None, exists_ok=False):
 			r = self._info(connection)
-			sql = f"alter table {self.names.schema}.{self.names.table} add column"
+			sql = f"alter table {self.names.schema}.{self.names.relation} add column"
 			if exists_ok:
 				sql += " if not exists"
 			sql += f" {self.names.column} {r.column_type}"
@@ -1284,7 +1276,7 @@ class Table(CommentedSchemaObject):
 			return sql
 
 		def dropsql(self, connection=None, missing_ok=False, cascade=False):
-			sql = f"alter table {self.names.schema}.{self.names.table} drop column"
+			sql = f"alter table {self.names.schema}.{self.names.relation} drop column"
 			if missing_ok:
 				sql += " if exists"
 			sql += f" {self.names.column}"
@@ -1295,8 +1287,8 @@ class Table(CommentedSchemaObject):
 
 	def _identify(self, cursor):
 		query = _relquery(
-			"'pg_class'::regclass::int",
-			"r.oid",
+			t"'pg_class'::regclass::int",
+			t"r.oid",
 			relkind="r",
 			nsp=self.names.schema,
 			rel=self.names.table,
@@ -1318,15 +1310,15 @@ class Table(CommentedSchemaObject):
 	def pk(self, connection=None):
 		cursor = self.getcursor(connection)
 		oid = self.identify(cursor.connection)[1]
-		cursor.execute("""
+		cursor.execute(t"""
 			select
 				c.conname
 			from
 				pg_catalog.pg_constraint c
 			where
-				conrelid = %s and
+				conrelid = {oid} and
 				contype = 'p'
-		""", [oid])
+		""")
 		r = cursor.fetchone()
 		if r is None:
 			return None
@@ -1351,7 +1343,7 @@ class Table(CommentedSchemaObject):
 
 	def records(self, connection=None):
 		cursor = self.getcursor(connection)
-		cursor.execute(f"select * from {self.name};")
+		cursor.execute(t"select * from {self.names.schema:i}.{self.names.table:i}")
 		yield from cursor
 
 	def createsql(self, connection=None):
@@ -1359,21 +1351,21 @@ class Table(CommentedSchemaObject):
 
 		oid = self.identify(cursor.connection)[1]
 		query = (_SQL()
-			.select("a.attname")
-			.select("a.attnum")
-			.select("a.attnotnull")
-			.select("pg_catalog.format_type(a.atttypid, a.atttypmod) as column_type")
-			.select("""
+			.select(t"a.attname")
+			.select(t"a.attnum")
+			.select(t"a.attnotnull")
+			.select(t"pg_catalog.format_type(a.atttypid, a.atttypmod) as column_type")
+			.select(t"""
 				case
 					when d.adrelid is not null then pg_catalog.pg_get_expr(d.adbin, d.adrelid)
 					else null
 				end as default_value
 			""")
-			.from_("pg_catalog.pg_class c")
-			.join("pg_catalog.pg_attribute a on c.oid = a.attrelid and a.attnum > 0 and not a.attisdropped")
-			.left_outer_join("pg_catalog.pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum and a.atthasdef")
-			.order_by("attnum")
-			.where("c.oid = %s").param(oid)
+			.from_(t"pg_catalog.pg_class c")
+			.join(t"pg_catalog.pg_attribute a on c.oid = a.attrelid and a.attnum > 0 and not a.attisdropped")
+			.left_outer_join(t"pg_catalog.pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum and a.atthasdef")
+			.order_by(t"attnum")
+			.where(t"c.oid = {oid}")
 		)
 
 		query.execute(cursor)
@@ -1421,7 +1413,7 @@ class Index(CommentedSchemaObject):
 
 		def _query(self, cursor):
 			query = _indquery(
-				"obj_description(c.oid, 'pg_class') as comment",
+				t"obj_description(c.oid, 'pg_class') as comment",
 				nsp=self.names.schema,
 				ind=self.names.index,
 			)
@@ -1429,8 +1421,8 @@ class Index(CommentedSchemaObject):
 
 	def _identify(self, cursor):
 		query = _indquery(
-			"'pg_class'::regclass::int",
-			"c.oid",
+			t"'pg_class'::regclass::int",
+			t"c.oid",
 			nsp=self.names.schema,
 			ind=self.names.index,
 		)
@@ -1439,13 +1431,13 @@ class Index(CommentedSchemaObject):
 	def createsql(self, connection=None, exists_ok=False):
 		cursor = self.getcursor(connection)
 		query = (_SQL()
-			.select("pg_catalog.pg_get_indexdef(i.indexrelid) as index_def")
-			.from_("pg_catalog.pg_namespace n")
-			.join("pg_catalog.pg_class c on n.oid = c.relnamespace")
-			.join("pg_catalog.pg_index i on c.oid = i.indexrelid")
-			.where("n.nspname = %s").param(self.names.schema)
-			.where("c.relname = %s").param(self.names.index)
-			.where("not i.indisprimary")
+			.select(t"pg_catalog.pg_get_indexdef(i.indexrelid) as index_def")
+			.from_(t"pg_catalog.pg_namespace n")
+			.join(t"pg_catalog.pg_class c on n.oid = c.relnamespace")
+			.join(t"pg_catalog.pg_index i on c.oid = i.indexrelid")
+			.where(t"n.nspname = {self.names.schema}")
+			.where(t"c.relname = {self.names.index}")
+			.where(t"not i.indisprimary")
 		)
 		sql = query.execute(cursor).fetchone().index_def
 		(prefix, sql) = sql.split(None, 1)
@@ -1505,7 +1497,7 @@ class Trigger(CommentedSchemaObject):
 
 		def _query(self, cursor):
 			query = _tgquery(
-				"obj_description(t.oid) as comment",
+				t"obj_description(t.oid) as comment",
 				nsp=self.names.schema,
 				rel=self.names.table,
 				tg=self.names.trigger,
@@ -1514,8 +1506,8 @@ class Trigger(CommentedSchemaObject):
 
 	def _identify(self, cursor):
 		query = _tgquery(
-			"'pg_trigger'::regclass::int",
-			"t.oid",
+			t"'pg_trigger'::regclass::int",
+			t"t.oid",
 			nsp=self.names.schema,
 			rel=self.names.table,
 			tg=self.names.trigger,
@@ -1524,7 +1516,7 @@ class Trigger(CommentedSchemaObject):
 
 	def createsql(self, connection=None):
 		cursor = self.getcursor(connection)
-		cursor.execute("""
+		cursor.execute(t"""
 			select
 				pg_get_triggerdef(t.oid, true) as trigger_def
 			from
@@ -1534,11 +1526,11 @@ class Trigger(CommentedSchemaObject):
 			where
 				n.oid = c.relnamespace and
 				c.oid = t.tgrelid and
-				n.nspname = %s and
-				c.relname = %s and
-				t.tgname = %s and
+				n.nspname = {self.names.schema} and
+				c.relname = {self.names.table} and
+				t.tgname = {self.names.trigger} and
 				not t.tgisinternal
-		""", self.names)
+		""")
 
 		r = cursor.fetchone()
 		if r is None:
@@ -1578,7 +1570,7 @@ class Constraint(CommentedSchemaObject):
 
 	class Comment(CommentObject):
 		def _query(self, cursor):
-			cursor.execute(f"""
+			cursor.execute(t"""
 			select
 				obj_description(c.oid) as comment
 			from
@@ -1588,29 +1580,29 @@ class Constraint(CommentedSchemaObject):
 			where
 				n.oid = c.connamespace and
 				c.conrelid = r.oid and
-				n.nspname = %s and
-				r.relname = %s and
-				c.conname = %s and
-				c.contype = '{self.contype}'
-			""", self.names)
+				n.nspname = {self.names.schema} and
+				r.relname = {self.names.table} and
+				c.conname = {self.names.constraint} and
+				c.contype = {self.contype}
+			""")
 
 		def _sql(self, record, comment):
-			return self._makesql(f"constraint {self.names[2]} on {self.names.schema}.{self.names.table}", comment)
+			return self._makesql(f"constraint {self.names.constraint} on {self.names.schema}.{self.names.table}", comment)
 
 	def _identify(self, cursor):
 		query = _conquery(
-			"'pg_constraint'::regclass::int",
-			"c.oid",
+			t"'pg_constraint'::regclass::int",
+			t"c.oid",
 			contype=self.contype,
 			nsp=self.names.schema,
 			rel=self.names.table,
-			con=self.names[2],
+			con=self.names.constraint,
 		)
 		query.execute(cursor)
 
 	def createsql(self, connection=None):
 		cursor = self.getcursor(connection)
-		cursor.execute(f"""
+		cursor.execute(t"""
 			select
 				pg_catalog.pg_get_constraintdef(c.oid, true) as constraint_def
 			from
@@ -1620,21 +1612,21 @@ class Constraint(CommentedSchemaObject):
 			where
 				n.oid = c.connamespace and
 				c.conrelid = r.oid and
-				n.nspname = %s and
-				r.relname = %s and
-				c.conname = %s and
-				c.contype = '{self.contype}'
-		""", self.names)
+				n.nspname = {self.names.schema} and
+				r.relname = {self.names.table} and
+				c.conname = {self.names.constraint} and
+				c.contype = {self.contype}
+		""")
 		r = cursor.fetchone()
 		if r is None:
 			raise SQLObjectNotFoundError(self)
-		return f"alter table {self.names.schema}.{self.names.table} add constraint {self.names[2]} {r.constraint_def};"
+		return f"alter table {self.names.schema}.{self.names.table} add constraint {self.names.constraint} {r.constraint_def};"
 
 	def dropsql(self, connection=None, missing_ok=False):
 		sql = f"alter table {self.names.schema}.{self.names.table} drop constraint"
 		if missing_ok:
 			sql += " if exists"
-		sql += f" {self.names[2]};"
+		sql += f" {self.names.constraint};"
 		return sql
 
 	def enablesql(self, connection=None):
@@ -1658,13 +1650,13 @@ class Constraint(CommentedSchemaObject):
 
 class PrimaryKey(Constraint):
 	type = "primary key"
-	names = collections.namedtuple("PrimaryKeyNames", ["schema", "table", "pk"])
+	names = collections.namedtuple("PrimaryKeyNames", ["schema", "table", "constraint"])
 	id = collections.namedtuple("PrimaryKeyID", ["type", "object"])
 	contype = "p"
 
 	class Comment(Constraint.Comment):
 		type = "primary key comment"
-		names = collections.namedtuple("PrimaryKeyCommentNames", ["schema", "table", "pk"])
+		names = collections.namedtuple("PrimaryKeyCommentNames", ["schema", "table", "constraint"])
 		id = collections.namedtuple("PrimaryKeyCommentID", ["type", "object"])
 		contype = "p"
 
@@ -1676,13 +1668,13 @@ PrimaryKey.Comment.Object = PrimaryKey
 
 class ForeignKey(Constraint):
 	type = "foreign key"
-	names = collections.namedtuple("ForeignKeyNames", ["schema", "table", "fk"])
+	names = collections.namedtuple("ForeignKeyNames", ["schema", "table", "constraint"])
 	id = collections.namedtuple("ForeignKeyID", ["type", "object"])
 	contype = "f"
 
 	class Comment(Constraint.Comment):
 		type = "foreign key comment"
-		names = collections.namedtuple("ForeignKeyCommentNames", ["schema", "table", "fk"])
+		names = collections.namedtuple("ForeignKeyCommentNames", ["schema", "table", "constraint"])
 		id = collections.namedtuple("ForeignKeyCommentID", ["type", "object"])
 		contype = "f"
 
@@ -1748,7 +1740,7 @@ class View(CommentedSchemaObject):
 
 		def _query(self, cursor):
 			query = _relquery(
-				"obj_description(r.oid, 'pg_class') as comment",
+				t"obj_description(r.oid, 'pg_class') as comment",
 				relkind="v",
 				nsp=self.names.schema,
 				rel=self.names.view,
@@ -1757,13 +1749,13 @@ class View(CommentedSchemaObject):
 
 	class Column(ColumnObject):
 		type = "view column"
-		names = collections.namedtuple("ViewColumnNames", ["schema", "view", "column"])
+		names = collections.namedtuple("ViewColumnNames", ["schema", "relation", "column"])
 		id = collections.namedtuple("ViewColumnID", ["type", "object", "index"])
 		relkind = "v"
 
 		class Comment(ColumnObject.Comment):
 			type = "view column comment"
-			names = collections.namedtuple("ViewColumnCommentNames", ["schema", "view", "column"])
+			names = collections.namedtuple("ViewColumnCommentNames", ["schema", "relation", "column"])
 			id = collections.namedtuple("ViewColumnCommentID", ["type", "object", "index"])
 			relkind = "v"
 
@@ -1775,8 +1767,8 @@ class View(CommentedSchemaObject):
 
 	def _identify(self, cursor):
 		query = _relquery(
-			"'pg_class'::regclass::int",
-			"r.oid",
+			t"'pg_class'::regclass::int",
+			t"r.oid",
 			relkind="v",
 			nsp=self.names.schema,
 			rel=self.names.view,
@@ -1785,7 +1777,7 @@ class View(CommentedSchemaObject):
 
 	def columns(self, connection=None):
 		query = _attquery(
-			"n.nspname || '.' || c.relname || '.' || a.attname as name",
+			t"n.nspname || '.' || c.relname || '.' || a.attname as name",
 			relkind="v",
 			nsp=self.names.schema,
 			rel=self.names.view,
@@ -1795,13 +1787,13 @@ class View(CommentedSchemaObject):
 
 	def records(self, connection=None):
 		cursor = self.getcursor(connection)
-		cursor.execute(f"select * from {self.name};")
+		cursor.execute(t"select * from {self.names.schema:i}.{self.names.view:i}")
 		yield from cursor
 
 	def createsql(self, connection=None):
 		cursor = self.getcursor(connection)
 		query = _relquery(
-			"pg_catalog.pg_get_viewdef(r.oid) as view_def",
+			t"pg_catalog.pg_get_viewdef(r.oid) as view_def",
 			relkind="v",
 			nsp=self.names.schema,
 			rel=self.names.view,
@@ -1816,18 +1808,18 @@ View.Column.Comment.Object = View.Column
 
 class MaterializedView(View):
 	type = "materialized view"
-	names = collections.namedtuple("MaterializedViewNames", ["schema", "materializedview"])
+	names = collections.namedtuple("MaterializedViewNames", ["schema", "view"])
 	id = collections.namedtuple("MaterializedViewID", ["type", "object"])
 
 	class Comment(CommentObject):
 		type = "materialized view comment"
-		names = collections.namedtuple("MaterializedViewCommentNames", ["schema", "materializedview"])
+		names = collections.namedtuple("MaterializedViewCommentNames", ["schema", "view"])
 		id = collections.namedtuple("MaterializedViewCommentID", ["type", "object"])
 
 	def _identify(self, cursor):
 		query = _relquery(
-			"'pg_class'::relclass::int",
-			"r.oid",
+			t"'pg_class'::relclass::int",
+			t"r.oid",
 			relkind="m",
 			nsp=self.names.schema,
 			rel=self.names.view,
@@ -1857,7 +1849,7 @@ class Sequence(CommentedSchemaObject):
 
 		def _query(self, cursor):
 			query = _relquery(
-				"obj_description(r.oid, 'pg_class') as comment",
+				t"obj_description(r.oid, 'pg_class') as comment",
 				relkind="S",
 				nsp=self.names.schema,
 				rel=self.names.sequence,
@@ -1866,30 +1858,30 @@ class Sequence(CommentedSchemaObject):
 
 	def _identify(self, cursor):
 		query = (_SQL()
-			.select("'pg_class'::regclass::int")
-			.select("t.oid")
-			.from_("pg_catalog.pg_namespace n")
-			.join("pg_catalog.pg_class c on n.oid = c.relnamespace")
-			.join("pg_catalog.pg_sequence s on c.oid = s.seqrelid")
-			.join("pg_catalog.pg_type t on c.oid = s.seqrelid and s.seqtypid = t.oid")
-			.where("c.relkind = 'S'")
-			.where("n.nspname = %s").param(self.names.schema)
-			.where("c.relname = %s").param(self.names.sequence)
+			.select(t"'pg_class'::regclass::int")
+			.select(t"t.oid")
+			.from_(t"pg_catalog.pg_namespace n")
+			.join(t"pg_catalog.pg_class c on n.oid = c.relnamespace")
+			.join(t"pg_catalog.pg_sequence s on c.oid = s.seqrelid")
+			.join(t"pg_catalog.pg_type t on c.oid = s.seqrelid and s.seqtypid = t.oid")
+			.where(t"c.relkind = 'S'")
+			.where(t"n.nspname = {self.names.schema}")
+			.where(t"c.relname = {self.names.sequence}")
 		)
 		query.execute(cursor)
 
 	def createsql(self, connection=None, exists_ok=False):
 		cursor = self.getcursor(connection)
 		query = (_SQL()
-			.select("s.*")
-			.select("t.typname")
-			.from_("pg_catalog.pg_namespace n")
-			.join("pg_catalog.pg_class c on n.oid = c.relnamespace")
-			.join("pg_catalog.pg_sequence s on c.oid = s.seqrelid")
-			.join("pg_catalog.pg_type t on c.oid = s.seqrelid and s.seqtypid = t.oid")
-			.where("c.relkind = 'S'")
-			.where("n.nspname = %s").param(self.names.schema)
-			.where("c.relname = %s").param(self.names.sequence)
+			.select(t"s.*")
+			.select(t"t.typname")
+			.from_(t"pg_catalog.pg_namespace n")
+			.join(t"pg_catalog.pg_class c on n.oid = c.relnamespace")
+			.join(t"pg_catalog.pg_sequence s on c.oid = s.seqrelid")
+			.join(t"pg_catalog.pg_type t on c.oid = s.seqrelid and s.seqtypid = t.oid")
+			.where(t"c.relkind = 'S'")
+			.where(t"n.nspname = {self.names.schema}")
+			.where(t"c.relname = {self.names.sequence}")
 		)
 		r = query.execute(cursor).fetchone()
 		if r is None:
@@ -1933,10 +1925,10 @@ class CallableObject(CommentedSchemaObject):
 	class Comment(CommentObject):
 		def _query(self, cursor):
 			query = _proquery(
-				"obj_description(p.oid, 'pg_proc') as comment",
-				prokind=f"= '{self.prokind}'",
+				t"obj_description(p.oid, 'pg_proc') as comment",
+				prokind=self.prokind,
 				nsp=self.names.schema,
-				pro=self.names[-1], # might be "procedure" or "function"
+				pro=self.names.callable,
 			)
 			query.execute(cursor)
 
@@ -1948,37 +1940,37 @@ class CallableObject(CommentedSchemaObject):
 
 	def _identify(self, cursor):
 		query = _proquery(
-			"'pg_proc'::regclass::int",
-			"p.oid",
-			prokind=f"= '{self.prokind}'",
+			t"'pg_proc'::regclass::int",
+			t"p.oid",
+			prokind=self.prokind,
 			nsp=self.names.schema,
-			pro=self.names[-1], # might be "procedure" or "function"
+			pro=self.names.callable,
 		)
 		query.execute(cursor)
 
 	def createsql(self, connection=None):
 		cursor = self.getcursor(connection)
 		query = _proquery(
-			"p.prokind",
-			"p.proname",
-			"l.lanname",
-			"p.provolatile",
-			"p.prosrc",
-			"pg_catalog.pg_get_function_arguments(p.oid) as args_def",
-			"pg_catalog.pg_get_function_result(p.oid) as return_def",
-			prokind=f"= '{self.prokind}'",
+			t"p.prokind",
+			t"p.proname",
+			t"l.lanname",
+			t"p.provolatile",
+			t"p.prosrc",
+			t"pg_catalog.pg_get_function_arguments(p.oid) as args_def",
+			t"pg_catalog.pg_get_function_result(p.oid) as return_def",
+			prokind=self.prokind,
 			nsp=self.names.schema,
-			pro=self.names[-1], # might be "procedure" or "function"
+			pro=self.names.callable,
 			lan=True,
 		)
 		r = query.execute(cursor).fetchone()
 		if r is None:
 			raise SQLObjectNotFoundError(self)
 
-		sql = f"create or replace {self.type} {self.names.schema}.{self.names[-1]}({r.args_def})\n"
+		sql = f"create or replace {self.type} {self.names.schema}.{self.names.callable}({r.args_def})\n"
 		if len(sql) > 80 or r.args_def:
 			args = split_comma(r.args_def)
-			sql = f"create or replace {self.type} {self.names.schema}.{self.names[-1]}(\n"
+			sql = f"create or replace {self.type} {self.names.schema}.{self.names.callable}(\n"
 			for (last, arg) in misc.islast(args):
 				comma = "" if last else ","
 				sql += f"\t{arg}{comma}\n"
@@ -1999,13 +1991,13 @@ class CallableObject(CommentedSchemaObject):
 
 class Procedure(CallableObject):
 	type = "procedure"
-	names = collections.namedtuple("ProcedureNames", ["schema", "procedure"])
+	names = collections.namedtuple("ProcedureNames", ["schema", "callable"])
 	id = collections.namedtuple("ProcedureID", ["type", "object"])
 	prokind = "p"
 
 	class Comment(CallableObject.Comment):
 		type = "procedure comment"
-		names = collections.namedtuple("ProcedureCommentNames", ["schema", "procedure"])
+		names = collections.namedtuple("ProcedureCommentNames", ["schema", "callable"])
 		id = collections.namedtuple("ProcedureCommentID", ["type", "object"])
 		prokind = "p"
 
@@ -2014,13 +2006,13 @@ Procedure.Comment.Object = Procedure
 
 class Function(CallableObject):
 	type = "function"
-	names = collections.namedtuple("FunctionNames", ["schema", "function"])
+	names = collections.namedtuple("FunctionNames", ["schema", "callable"])
 	id = collections.namedtuple("FunctionID", ["type", "object"])
 	prokind = "f"
 
 	class Comment(CallableObject.Comment):
 		type = "function comment"
-		names = collections.namedtuple("FunctionCommentNames", ["schema", "function"])
+		names = collections.namedtuple("FunctionCommentNames", ["schema", "callable"])
 		id = collections.namedtuple("FunctionCommentID", ["type", "object"])
 		prokind = "f"
 
