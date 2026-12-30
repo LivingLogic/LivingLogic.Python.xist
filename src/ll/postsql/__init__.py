@@ -1159,6 +1159,9 @@ Domain.Comment.Object = Domain
 
 class ColumnObject(CommentedSchemaObject):
 	class Comment(CommentObject):
+		def _sql(self, record, comment):
+			return self._makesql(f"column {self.name}", comment)
+
 		def _query(self, cursor):
 			query = _attquery(
 				t"col_description(c.oid, a.attnum) as comment",
