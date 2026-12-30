@@ -1783,14 +1783,8 @@ class View(CommentedSchemaObject):
 		query.execute(cursor)
 
 	def columns(self, connection=None):
-		query = _attquery(
-			t"n.nspname || '.' || c.relname || '.' || a.attname as name",
-			relkind="v",
-			nsp=self.names.schema,
-			rel=self.names.view,
-		)
-		for r in query.execute(self.getcursor(connection)):
-			yield self.Column(r.name, c.connection)
+		connection = self.getconnection(connection)
+		return connection.view_columns(schema=self.names.schema, viewname=self.names.view)
 
 	def records(self, connection=None):
 		cursor = self.getcursor(connection)
