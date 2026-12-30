@@ -537,7 +537,7 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield ForeignKey(r.name, self)
+			yield UniqueConstraint(r.name, self)
 
 	def check_constraints(self, cursor=None, schema=None, tablename=None, conname=None, internal=False):
 		query = _conquery(
