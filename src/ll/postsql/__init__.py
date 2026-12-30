@@ -777,9 +777,6 @@ def connect(conninfo, **kwargs):
 ### Classes for all types of objects in a Postgres database
 ###
 
-ID = collections.namedtuple("ID", ["type", "object", "index"], defaults=[None], module="ll.postsql")
-
-
 class Object:
 	def __init__(self, name, connection=None):
 		self.name = name
@@ -821,9 +818,7 @@ class Object:
 		there is not such connection, you'll get an exception.
 		"""
 		connection = self.getconnection(connection)
-		id = self.identify(connection)
-		if len(id) == 2:
-			id = id + (0,)
+		address = self.address(connection)
 		cursor = connection.cursor()
 		cursor.execute(t"""
 			select distinct
@@ -839,9 +834,9 @@ class Object:
 			left outer join
 				pg_catalog.pg_class r on d.refclassid = 'pg_class'::regclass and r.oid = d.refobjid and d.refobjsubid = 0
 			where
-				d.classid = {id[0]} and
-				d.objid = {id[1]} and
-				d.objsubid = {id[2]} and
+				d.classid = {address.classid} and
+				d.objid = {address.objid} and
+				d.objsubid = {address.objsubid} and
 				d.refclassid != 'pg_rewrite'::regclass and
 				d.deptype = any('{{n,a}}') and
 				(t.typtype is null or t.typtype = 'd') and
@@ -876,9 +871,7 @@ class Object:
 		For the meaning of ``connection`` see :meth:`references`.
 		"""
 		connection = self.getconnection(connection)
-		id = self.identify(connection)
-		if len(id) == 2:
-			id = id + (0,)
+		address = self.address(connection)
 		cursor = connection.cursor()
 		cursor.execute(t"""
 			select distinct
@@ -894,9 +887,9 @@ class Object:
 			left outer join
 				pg_catalog.pg_class r on d.classid = 'pg_class'::regclass and r.oid = d.objid and d.objsubid = 0
 			where
-				d.refclassid = {id[0]} and
-				d.refobjid = {id[1]} and
-				d.refobjsubid = {id[2]} and
+				d.refclassid = {address.classid} and
+				d.refobjid = {address.objid} and
+				d.refobjsubid = {address.objsubid} and
 				d.classid != 'pg_rewrite'::regclass and
 				d.deptype = any('{{n,a}}') and
 				(t.typtype is null or t.typtype = 'd') and
@@ -919,13 +912,13 @@ class Object:
 
 
 class CommentObject(Object):
-	def identify(self, connection=None):
+	def address(self, connection=None):
 		cursor = self.getcursor(connection)
-		self.object()._identify(cursor)
+		self.object()._address(cursor)
 		r = cursor.fetchone()
 		if r is None:
 			raise SQLObjectNotFoundError(self)
-		return self.id(*r)
+		return self.Address(*r)
 
 	def createsql(self, connection=None):
 		cursor = self.getcursor(connection)
@@ -974,17 +967,17 @@ class CommentedObject(Object):
 	def comment(self, connection=None):
 		return self.Comment(self.name, connection or self.connection)
 
-	def identify(self, connection=None):
+	def address(self, connection=None):
 		cursor = self.getcursor(connection)
-		self._identify(cursor)
+		self._address(cursor)
 		r = cursor.fetchone()
 		if r is None:
 			raise SQLObjectNotFoundError(self)
-		return self.id(*r)
+		return self.Address(*r)
 
 	def exists(self, connection=None):
 		cursor = self.getcursor(connection)
-		self._identify(cursor)
+		self._address(cursor)
 		r = cursor.fetchone()
 		return r is not None
 
@@ -1004,18 +997,18 @@ class CommentedObject(Object):
 class Schema(CommentedObject):
 	type = "schema"
 	names = collections.namedtuple("SchemaNames", ["schema"])
-	id = collections.namedtuple("SchemaID", ["type", "object"])
+	Address = collections.namedtuple("SchemaAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
 	class Comment(CommentObject):
 		type = "schema"
 		names = collections.namedtuple("SchemaCommentNames", ["schema"])
-		id = collections.namedtuple("SchemaCommentID", ["type", "object"])
+		Address = collections.namedtuple("SchemaCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
 		def _query(self, cursor):
 			query = _schemaquery(t"obj_description(oid, 'pg_namespace') as comment", nsp=self.names.schema)
 			query.execute(cursor)
 
-	def _identify(self, cursor):
+	def _address(self, cursor):
 		_schemaquery(t"'pg_namespace'::regclass::int", t"oid", nsp=self.names.schema).execute(cursor)
 
 	def domains(self, connection=None):
@@ -1113,12 +1106,12 @@ class CommentedSchemaObject(CommentedObject):
 class Domain(CommentedSchemaObject):
 	type = "domain"
 	names = collections.namedtuple("DomainNames", ["schema", "domain"])
-	id = collections.namedtuple("DomainID", ["type", "object"])
+	Address = collections.namedtuple("DomainAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
 	class Comment(CommentObject):
 		type = "domain"
 		names = collections.namedtuple("DomainCommentNames", ["schema", "domain"])
-		id = collections.namedtuple("DomainCommentID", ["type", "object"])
+		Address = collections.namedtuple("DomainCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
 		def _query(self, cursor):
 			query = _domainquery(
@@ -1128,7 +1121,7 @@ class Domain(CommentedSchemaObject):
 			)
 			query.execute(cursor)
 
-	def _identify(self, cursor):
+	def _address(self, cursor):
 		query = _domainquery(
 			t"'pg_type'::regclass::int",
 			t"t.oid",
@@ -1168,7 +1161,7 @@ class ColumnObject(CommentedSchemaObject):
 			)
 			query.execute(cursor)
 
-	def _identify(self, cursor):
+	def _address(self, cursor):
 		query = _attquery(
 			t"'pg_class'::regclass::int",
 			t"c.oid",
@@ -1230,12 +1223,12 @@ class ColumnObject(CommentedSchemaObject):
 class Table(CommentedSchemaObject):
 	type = "table"
 	names = collections.namedtuple("TableNames", ["schema", "table"])
-	id = collections.namedtuple("TableID", ["type", "object"])
+	Address = collections.namedtuple("TableAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
 	class Comment(CommentObject):
 		type = "table comment"
 		names = collections.namedtuple("TableCommentNames", ["schema", "table"])
-		id = collections.namedtuple("TableCommentID", ["type", "object"])
+		Address = collections.namedtuple("TableCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
 		def _query(self, cursor):
 			query = _relquery(
@@ -1249,13 +1242,13 @@ class Table(CommentedSchemaObject):
 	class Column(ColumnObject):
 		type = "table column"
 		names = collections.namedtuple("TableColumnNames", ["schema", "relation", "column"])
-		id = collections.namedtuple("TableColumnID", ["type", "object", "index"])
+		Address = collections.namedtuple("TableColumnAddress", ["classid", "objid", "objsubid"], defaults=[0])
 		relkind = "r"
 
 		class Comment(ColumnObject.Comment):
 			type = "table column comment"
 			names = collections.namedtuple("TableColumnCommentNames", ["schema", "relation", "column"])
-			id = collections.namedtuple("TableColumnCommentID", ["type", "object", "index"])
+			Address = collections.namedtuple("TableColumnCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 			relkind = "r"
 
 		def table(self, connection=None):
@@ -1285,7 +1278,7 @@ class Table(CommentedSchemaObject):
 			sql += ";"
 			return sql
 
-	def _identify(self, cursor):
+	def _address(self, cursor):
 		query = _relquery(
 			t"'pg_class'::regclass::int",
 			t"r.oid",
@@ -1309,7 +1302,7 @@ class Table(CommentedSchemaObject):
 
 	def pk(self, connection=None):
 		cursor = self.getcursor(connection)
-		oid = self.identify(cursor.connection)[1]
+		oid = self.address(cursor.connection).objid
 		cursor.execute(t"""
 			select
 				c.conname
@@ -1349,7 +1342,7 @@ class Table(CommentedSchemaObject):
 	def createsql(self, connection=None):
 		cursor = self.getcursor(connection)
 
-		oid = self.identify(cursor.connection)[1]
+		oid = self.address(cursor.connection).objid
 		query = (_SQL()
 			.select(t"a.attname")
 			.select(t"a.attnum")
@@ -1404,12 +1397,12 @@ Table.Column.Comment.Object = Table.Column
 class Index(CommentedSchemaObject):
 	type = "index"
 	names = collections.namedtuple("IndexNames", ["schema", "index"])
-	id = collections.namedtuple("IndexID", ["type", "object"])
+	Address = collections.namedtuple("IndexAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
 	class Comment(CommentObject):
 		type = "index comment"
 		names = collections.namedtuple("IndexCommentNames", ["schema", "index"])
-		id = collections.namedtuple("IndexCommentID", ["type", "object"])
+		Address = collections.namedtuple("IndexCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
 		def _query(self, cursor):
 			query = _indquery(
@@ -1419,7 +1412,7 @@ class Index(CommentedSchemaObject):
 			)
 			query.execute(cursor)
 
-	def _identify(self, cursor):
+	def _address(self, cursor):
 		query = _indquery(
 			t"'pg_class'::regclass::int",
 			t"c.oid",
@@ -1485,12 +1478,12 @@ Index.Comment.Object = Index
 class Trigger(CommentedSchemaObject):
 	type = "trigger"
 	names = collections.namedtuple("TriggerNames", ["schema", "table", "trigger"])
-	id = collections.namedtuple("TriggerID", ["type", "object"])
+	Address = collections.namedtuple("TriggerAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
 	class Comment(CommentObject):
 		type = "trigger comment"
 		names = collections.namedtuple("TriggerCommentNames", ["schema", "table", "trigger"])
-		id = collections.namedtuple("TriggerCommentID", ["type", "object"])
+		Address = collections.namedtuple("TriggerCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
 		def _sql(self, record, comment):
 			return self._makesql(f"trigger {self.names.trigger} on {self.names.schema}.{self.names.table}", comment)
@@ -1504,7 +1497,7 @@ class Trigger(CommentedSchemaObject):
 			)
 			query.execute(cursor)
 
-	def _identify(self, cursor):
+	def _address(self, cursor):
 		query = _tgquery(
 			t"'pg_trigger'::regclass::int",
 			t"t.oid",
@@ -1589,7 +1582,7 @@ class Constraint(CommentedSchemaObject):
 		def _sql(self, record, comment):
 			return self._makesql(f"constraint {self.names.constraint} on {self.names.schema}.{self.names.table}", comment)
 
-	def _identify(self, cursor):
+	def _address(self, cursor):
 		query = _conquery(
 			t"'pg_constraint'::regclass::int",
 			t"c.oid",
@@ -1651,13 +1644,13 @@ class Constraint(CommentedSchemaObject):
 class PrimaryKey(Constraint):
 	type = "primary key"
 	names = collections.namedtuple("PrimaryKeyNames", ["schema", "table", "constraint"])
-	id = collections.namedtuple("PrimaryKeyID", ["type", "object"])
+	Address = collections.namedtuple("PrimaryKeyAddress", ["classid", "objid", "objsubid"], defaults=[0])
 	contype = "p"
 
 	class Comment(Constraint.Comment):
 		type = "primary key comment"
 		names = collections.namedtuple("PrimaryKeyCommentNames", ["schema", "table", "constraint"])
-		id = collections.namedtuple("PrimaryKeyCommentID", ["type", "object"])
+		Address = collections.namedtuple("PrimaryKeyCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 		contype = "p"
 
 	def columns(self, connection=None):
@@ -1669,13 +1662,13 @@ PrimaryKey.Comment.Object = PrimaryKey
 class ForeignKey(Constraint):
 	type = "foreign key"
 	names = collections.namedtuple("ForeignKeyNames", ["schema", "table", "constraint"])
-	id = collections.namedtuple("ForeignKeyID", ["type", "object"])
+	Address = collections.namedtuple("ForeignKeyAddress", ["classid", "objid", "objsubid"], defaults=[0])
 	contype = "f"
 
 	class Comment(Constraint.Comment):
 		type = "foreign key comment"
 		names = collections.namedtuple("ForeignKeyCommentNames", ["schema", "table", "constraint"])
-		id = collections.namedtuple("ForeignKeyCommentID", ["type", "object"])
+		Address = collections.namedtuple("ForeignKeyCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 		contype = "f"
 
 	def columns(self, connection=None):
@@ -1690,13 +1683,13 @@ ForeignKey.Comment.Object = ForeignKey
 class UniqueConstraint(Constraint):
 	type = "unique constraint"
 	names = collections.namedtuple("UniqueConstraintNames", ["schema", "table", "constraint"])
-	id = collections.namedtuple("UniqueConstraintID", ["type", "object"])
+	Address = collections.namedtuple("UniqueConstraintAddress", ["classid", "objid", "objsubid"], defaults=[0])
 	contype = "u"
 
 	class Comment(Constraint.Comment):
 		type = "unique constraint comment"
 		names = collections.namedtuple("UniqueConstraintCommentNames", ["schema", "table", "constraint"])
-		id = collections.namedtuple("UniqueConstraintCommentID", ["type", "object"])
+		Address = collections.namedtuple("UniqueConstraintCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 		contype = "u"
 
 	def columns(self, connection=None):
@@ -1708,13 +1701,13 @@ UniqueConstraint.Comment.Object = UniqueConstraint
 class CheckConstraint(Constraint):
 	type = "check constraint"
 	names = collections.namedtuple("CheckConstraintNames", ["schema", "table", "constraint"])
-	id = collections.namedtuple("CheckConstraintID", ["type", "object"])
+	Address = collections.namedtuple("CheckConstraintAddress", ["classid", "objid", "objsubid"], defaults=[0])
 	contype = "c"
 
 	class Comment(Constraint.Comment):
 		type = "check constraint comment"
 		names = collections.namedtuple("CheckConstraintCommentNames", ["schema", "table", "constraint"])
-		id = collections.namedtuple("CheckConstraintCommentID", ["type", "object"])
+		Address = collections.namedtuple("CheckConstraintCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 		contype = "c"
 
 CheckConstraint.Comment.Object = CheckConstraint
@@ -1731,12 +1724,12 @@ Constraint.types = dict(
 class View(CommentedSchemaObject):
 	type = "view"
 	names = collections.namedtuple("ViewNames", ["schema", "view"])
-	id = collections.namedtuple("ViewID", ["type", "object"])
+	Address = collections.namedtuple("ViewAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
 	class Comment(CommentObject):
 		type = "view comment"
 		names = collections.namedtuple("ViewCommentNames", ["schema", "view"])
-		id = collections.namedtuple("ViewCommentID", ["type", "object"])
+		Address = collections.namedtuple("ViewCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
 		def _query(self, cursor):
 			query = _relquery(
@@ -1750,13 +1743,13 @@ class View(CommentedSchemaObject):
 	class Column(ColumnObject):
 		type = "view column"
 		names = collections.namedtuple("ViewColumnNames", ["schema", "relation", "column"])
-		id = collections.namedtuple("ViewColumnID", ["type", "object", "index"])
+		Address = collections.namedtuple("ViewColumnAddress", ["classid", "objid", "objsubid"], defaults=[0])
 		relkind = "v"
 
 		class Comment(ColumnObject.Comment):
 			type = "view column comment"
 			names = collections.namedtuple("ViewColumnCommentNames", ["schema", "relation", "column"])
-			id = collections.namedtuple("ViewColumnCommentID", ["type", "object", "index"])
+			Address = collections.namedtuple("ViewColumnCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 			relkind = "v"
 
 		def view(self, connection=None):
@@ -1765,7 +1758,7 @@ class View(CommentedSchemaObject):
 		def ________________references(self, connection=None):
 			yield self.view(connection)
 
-	def _identify(self, cursor):
+	def _address(self, cursor):
 		query = _relquery(
 			t"'pg_class'::regclass::int",
 			t"r.oid",
@@ -1809,14 +1802,14 @@ View.Column.Comment.Object = View.Column
 class MaterializedView(View):
 	type = "materialized view"
 	names = collections.namedtuple("MaterializedViewNames", ["schema", "view"])
-	id = collections.namedtuple("MaterializedViewID", ["type", "object"])
+	Address = collections.namedtuple("MaterializedViewAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
 	class Comment(CommentObject):
 		type = "materialized view comment"
 		names = collections.namedtuple("MaterializedViewCommentNames", ["schema", "view"])
-		id = collections.namedtuple("MaterializedViewCommentID", ["type", "object"])
+		Address = collections.namedtuple("MaterializedViewCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
-	def _identify(self, cursor):
+	def _address(self, cursor):
 		query = _relquery(
 			t"'pg_class'::regclass::int",
 			t"r.oid",
@@ -1833,7 +1826,7 @@ MaterializedView.Comment.Object = MaterializedView
 class Sequence(CommentedSchemaObject):
 	type = "sequence"
 	names = collections.namedtuple("SequenceNames", ["schema", "sequence"])
-	id = collections.namedtuple("SequenceID", ["type", "object"])
+	Address = collections.namedtuple("SequenceAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
 	seqtypes = dict(
 		int2=(-(1<<15), (1<<15)-1, "smallint"),
@@ -1845,7 +1838,7 @@ class Sequence(CommentedSchemaObject):
 	class Comment(CommentObject):
 		type = "sequence comment"
 		names = collections.namedtuple("SequenceCommentNames", ["schema", "sequence"])
-		id = collections.namedtuple("SequenceCommentID", ["type", "object"])
+		Address = collections.namedtuple("SequenceCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
 		def _query(self, cursor):
 			query = _relquery(
@@ -1856,7 +1849,7 @@ class Sequence(CommentedSchemaObject):
 			)
 			query.execute(cursor)
 
-	def _identify(self, cursor):
+	def _address(self, cursor):
 		query = (_SQL()
 			.select(t"'pg_class'::regclass::int")
 			.select(t"t.oid")
@@ -1938,7 +1931,7 @@ class CallableObject(CommentedSchemaObject):
 	def __call__(self, cursor, *args, **kwargs):
 		raise NotImplementedError
 
-	def _identify(self, cursor):
+	def _address(self, cursor):
 		query = _proquery(
 			t"'pg_proc'::regclass::int",
 			t"p.oid",
@@ -1992,13 +1985,13 @@ class CallableObject(CommentedSchemaObject):
 class Procedure(CallableObject):
 	type = "procedure"
 	names = collections.namedtuple("ProcedureNames", ["schema", "callable"])
-	id = collections.namedtuple("ProcedureID", ["type", "object"])
+	Address = collections.namedtuple("ProcedureAddress", ["classid", "objid", "objsubid"], defaults=[0])
 	prokind = "p"
 
 	class Comment(CallableObject.Comment):
 		type = "procedure comment"
 		names = collections.namedtuple("ProcedureCommentNames", ["schema", "callable"])
-		id = collections.namedtuple("ProcedureCommentID", ["type", "object"])
+		Address = collections.namedtuple("ProcedureCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 		prokind = "p"
 
 Procedure.Comment.Object = Procedure
@@ -2007,13 +2000,13 @@ Procedure.Comment.Object = Procedure
 class Function(CallableObject):
 	type = "function"
 	names = collections.namedtuple("FunctionNames", ["schema", "callable"])
-	id = collections.namedtuple("FunctionID", ["type", "object"])
+	Address = collections.namedtuple("FunctionAddress", ["classid", "objid", "objsubid"], defaults=[0])
 	prokind = "f"
 
 	class Comment(CallableObject.Comment):
 		type = "function comment"
 		names = collections.namedtuple("FunctionCommentNames", ["schema", "callable"])
-		id = collections.namedtuple("FunctionCommentID", ["type", "object"])
+		Address = collections.namedtuple("FunctionCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 		prokind = "f"
 
 Function.Comment.Object = Function
