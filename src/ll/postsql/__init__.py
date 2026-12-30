@@ -18,7 +18,8 @@
 *	The default cursor class will return results a named tuples.
 
 *	The :class:`Connection` class provides methods for iterating through the
-	database metadata.
+	database metadata. The objects in the database are returned as instances
+	of subclasses of :class:`Object` (see there for how these objects work).
 
 *	Importing this module adds support for URLs with the scheme ``postgres`` to
 	:mod:`ll.url`. Examples of these URLs are::
@@ -901,11 +902,44 @@ class Object:
 	"""
 	Base class of all objects in a Postgres database.
 
-	An object is identified by its class and :attr:`names`, a named tuple
+	An :class:`!Object` is only the name of a database object. It doesn't
+	contain any information about the object itself, and it doesn't even know
+	whether the object exists. All this information is fetched from the
+	database by the methods of the object (e.g. :meth:`exists` or
+	:meth:`createsql`), so these methods need a database connection.
+
+	So an object is identified by its class and :attr:`names`, a named tuple
 	containing the parts of its qualified name exactly as they are stored in
 	the database (e.g. ``("my_schema", "Order")``). :attr:`name` is this name
 	in SQL syntax, i.e. with the parts that need it quoted (see :func:`quote`),
-	e.g. ``my_schema."Order"``.
+	e.g. ``my_schema."Order"``. Two objects are equal if their class and their
+	:attr:`names` are equal.
+
+	As an object is just a name, it can be used with several databases. For
+	this every method that accesses the database has an argument
+	``connection``. For example this compares the definition of a table in two
+	databases::
+
+		table = postsql.Table(("my_schema", "my_table"))
+		table.createsql(db1) == table.createsql(db2)
+
+	However most of the time objects are used with the database they have been
+	fetched from. So objects that are returned by the methods of a
+	:class:`Connection` (or by the methods of other objects) remember this
+	connection in the attribute :attr:`connection`, and it will be used when a
+	method is called without the argument ``connection`` (or with :const:`None`)::
+
+		for table in db.tables():
+			print(table.createsql())
+
+	If no connection is passed and the object has none, methods that access the
+	database raise a :exc:`TypeError`.
+
+	The connection is not part of the identity of the object: Objects fetched
+	from different databases are equal if they have the same name. This makes
+	it possible to compare the content of two databases, e.g.
+	``set(db1.tables()) - set(db2.tables())`` are the tables that are missing in
+	the second database.
 	"""
 
 	def __init__(self, name, connection=None):
