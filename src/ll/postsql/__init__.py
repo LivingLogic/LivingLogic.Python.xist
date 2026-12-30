@@ -1905,7 +1905,6 @@ class Sequence(CommentedSchemaObject):
 		int2=(-(1<<15), (1<<15)-1, "smallint"),
 		int4=(-(1<<31), (1<<31)-1, "integer"),
 		int8=(-(1<<63), (1<<63)-1, "bigint"),
-		default=(0.5, 0.5, "bigint"),
 	)
 
 	class Comment(CommentObject):
@@ -1956,7 +1955,8 @@ class Sequence(CommentedSchemaObject):
 		if exists_ok:
 			sql += " if not exists"
 		sql += f" {self.name}"
-		type = self.seqtypes.get(r.typname, "default")
+		# Postgres only supports ``smallint``, ``integer`` and ``bigint`` for sequences
+		type = self.seqtypes[r.typname]
 		if r.typname != "int8":
 			sql += f" as {type[2]}"
 		if r.seqincrement != 1:
