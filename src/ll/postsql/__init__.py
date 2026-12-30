@@ -1331,7 +1331,7 @@ class Table(CommentedSchemaObject):
 		if r is None:
 			return None
 		else:
-			return PrimaryKey(f"{self.names.schema}.{r.conname}", cursor.connection)
+			return PrimaryKey(f"{self.name}.{r.conname}", cursor.connection)
 
 	def fks(self, connection=None):
 		connection = self.getconnection(connection)
@@ -1565,6 +1565,17 @@ Trigger.Comment.Object = Trigger
 
 
 class Constraint(CommentedSchemaObject):
+	"""
+	Base class of all table constraints.
+
+	The name of a constraint always consists of three parts:
+	``schema.table.constraint``, since Postgres only requires constraint names
+	to be unique within their table. This is true for all types of constraints,
+	although the name of a primary key or unique constraint is in fact unique
+	within its schema (since the index implementing the constraint has the same
+	name and index names must be unique within the schema).
+	"""
+
 	class Comment(CommentObject):
 		def _query(self, cursor):
 			cursor.execute(f"""
