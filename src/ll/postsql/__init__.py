@@ -583,6 +583,29 @@ class Connection(psycopg.Connection):
 		for r in query.execute(cursor or self.cursor()):
 			yield View.Column(r.name, self)
 
+	def mviews(self, cursor=None, schema=None, name=None, internal=False):
+		query = _relquery(
+			t"n.nspname || '.' || r.relname as name",
+			relkind="m",
+			nsp=schema,
+			rel=name,
+			internal=internal,
+		)
+		for r in query.execute(cursor or self.cursor()):
+			yield MaterializedView(r.name, self)
+
+	def mview_columns(self, cursor=None, schema=None, viewname=None, columnname=None, internal=False):
+		query = _attquery(
+			t"n.nspname || '.' || c.relname || '.' || a.attname as name",
+			relkind="m",
+			nsp=schema,
+			rel=viewname,
+			att=columnname,
+			internal=internal,
+		)
+		for r in query.execute(cursor or self.cursor()):
+			yield MaterializedView.Column(r.name, self)
+
 	def sequences(self, cursor=None, schema=None, name=None, internal=False):
 		query = _relquery(
 			t"n.nspname || '.' || r.relname as name",
@@ -648,6 +671,10 @@ class Connection(psycopg.Connection):
 			return View(".".join(name), self)
 		elif type == "view column":
 			return View.Column(".".join(name), self)
+		elif type == "materialized view":
+			return MaterializedView(".".join(name), self)
+		elif type == "materialized view column":
+			return MaterializedView.Column(".".join(name), self)
 		elif type == "trigger":
 			return Trigger(".".join(name), self)
 		elif type == "index":
@@ -1055,6 +1082,12 @@ class Schema(CommentedObject):
 	def view_columns(self, connection=None):
 		return self.getconnection(connection).view_columns(schema=self.names.schema)
 
+	def mviews(self, connection=None):
+		return self.getconnection(connection).mviews(schema=self.names.schema)
+
+	def mview_columns(self, connection=None):
+		return self.getconnection(connection).mview_columns(schema=self.names.schema)
+
 	def sequences(self, connection=None):
 		return self.getconnection(connection).sequences(schema=self.names.schema)
 
@@ -1263,7 +1296,7 @@ class Table(CommentedSchemaObject):
 			relkind = "r"
 
 		def table(self, connection=None):
-			return Table(self.name.rpartition(".")[0], self.getconnection(connection))
+			return Table(f"{self.names.schema}.{self.names.relation}", self.getconnection(connection))
 
 		def ____________references(self, connection=None):
 			yield self.table(connection)
@@ -1552,7 +1585,7 @@ class Trigger(CommentedSchemaObject):
 		return sql
 
 	def table(self, connection=None):
-		return Table(self.name.rpartition(".")[0], self.getconnection(connection))
+		return Table(f"{self.names.schema}.{self.names.table}", self.getconnection(connection))
 
 	def ____________references(self, connection=None):
 		yield self.table(connection)
@@ -1740,18 +1773,20 @@ Constraint.types = dict(
 
 class View(CommentedSchemaObject):
 	type = "view"
+	relkind = "v"
 	names = collections.namedtuple("ViewNames", ["schema", "view"])
 	Address = collections.namedtuple("ViewAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
 	class Comment(CommentObject):
 		type = "view comment"
+		relkind = "v"
 		names = collections.namedtuple("ViewCommentNames", ["schema", "view"])
 		Address = collections.namedtuple("ViewCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
 		def _query(self, cursor):
 			query = _relquery(
 				t"obj_description(r.oid, 'pg_class') as comment",
-				relkind="v",
+				relkind=self.relkind,
 				nsp=self.names.schema,
 				rel=self.names.view,
 			)
@@ -1770,7 +1805,7 @@ class View(CommentedSchemaObject):
 			relkind = "v"
 
 		def view(self, connection=None):
-			return View(self.name.rpartition(".")[0], self.getconnection(connection))
+			return View(f"{self.names.schema}.{self.names.relation}", self.getconnection(connection))
 
 		def ________________references(self, connection=None):
 			yield self.view(connection)
@@ -1779,7 +1814,7 @@ class View(CommentedSchemaObject):
 		query = _relquery(
 			t"'pg_class'::regclass::int",
 			t"r.oid",
-			relkind="v",
+			relkind=self.relkind,
 			nsp=self.names.schema,
 			rel=self.names.view,
 		)
@@ -1794,17 +1829,25 @@ class View(CommentedSchemaObject):
 		cursor.execute(t"select * from {self.names.schema:i}.{self.names.view:i}")
 		yield from cursor
 
-	def createsql(self, connection=None):
+	def _definition(self, connection):
 		cursor = self.getcursor(connection)
 		query = _relquery(
 			t"pg_catalog.pg_get_viewdef(r.oid) as view_def",
-			relkind="v",
+			t"r.relispopulated",
+			relkind=self.relkind,
 			nsp=self.names.schema,
 			rel=self.names.view,
 		)
 		query.execute(cursor)
 		r = cursor.fetchone()
-		return f"create or replace view {self.name}\nas\n{r.view_def};"
+		if r is None:
+			raise SQLObjectNotFoundError(self)
+		# The definition returned by Postgres already ends with a semicolon
+		return (r.view_def.rstrip().removesuffix(";"), r.relispopulated)
+
+	def createsql(self, connection=None):
+		(view_def, populated) = self._definition(connection)
+		return f"create or replace view {self.name}\nas\n{view_def};"
 
 View.Comment.Object = View
 View.Column.Comment.Object = View.Column
@@ -1812,26 +1855,45 @@ View.Column.Comment.Object = View.Column
 
 class MaterializedView(View):
 	type = "materialized view"
+	relkind = "m"
 	names = collections.namedtuple("MaterializedViewNames", ["schema", "view"])
 	Address = collections.namedtuple("MaterializedViewAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
-	class Comment(CommentObject):
+	class Comment(View.Comment):
 		type = "materialized view comment"
+		relkind = "m"
 		names = collections.namedtuple("MaterializedViewCommentNames", ["schema", "view"])
 		Address = collections.namedtuple("MaterializedViewCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
-	def _address(self, cursor):
-		query = _relquery(
-			t"'pg_class'::regclass::int",
-			t"r.oid",
-			relkind="m",
-			nsp=self.names.schema,
-			rel=self.names.view,
-		)
-		query.execute(cursor)
+	class Column(View.Column):
+		type = "materialized view column"
+		names = collections.namedtuple("MaterializedViewColumnNames", ["schema", "relation", "column"])
+		Address = collections.namedtuple("MaterializedViewColumnAddress", ["classid", "objid", "objsubid"], defaults=[0])
+		relkind = "m"
 
+		class Comment(View.Column.Comment):
+			type = "materialized view column comment"
+			names = collections.namedtuple("MaterializedViewColumnCommentNames", ["schema", "relation", "column"])
+			Address = collections.namedtuple("MaterializedViewColumnCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
+			relkind = "m"
+
+		def view(self, connection=None):
+			return MaterializedView(f"{self.names.schema}.{self.names.relation}", self.getconnection(connection))
+
+	def columns(self, connection=None):
+		connection = self.getconnection(connection)
+		return connection.mview_columns(schema=self.names.schema, viewname=self.names.view)
+
+	def createsql(self, connection=None):
+		(view_def, populated) = self._definition(connection)
+		sql = f"create materialized view {self.name}\nas\n{view_def}"
+		if not populated:
+			sql += "\nwith no data"
+		sql += ";"
+		return sql
 
 MaterializedView.Comment.Object = MaterializedView
+MaterializedView.Column.Comment.Object = MaterializedView.Column
 
 
 class Sequence(CommentedSchemaObject):
