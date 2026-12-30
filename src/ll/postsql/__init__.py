@@ -992,7 +992,7 @@ class CommentObject(Object):
 		return sql
 
 	def object(self, connection=None):
-		return self.Object(self.name, self.getconnection(connection))
+		return self.Object(self.name, connection or self.connection)
 
 	def references(self, connection=None):
 		yield self.object(connection)
@@ -1296,7 +1296,7 @@ class Table(CommentedSchemaObject):
 			relkind = "r"
 
 		def table(self, connection=None):
-			return Table(f"{self.names.schema}.{self.names.relation}", self.getconnection(connection))
+			return Table(f"{self.names.schema}.{self.names.relation}", connection or self.connection)
 
 		def ____________references(self, connection=None):
 			yield self.table(connection)
@@ -1585,7 +1585,7 @@ class Trigger(CommentedSchemaObject):
 		return sql
 
 	def table(self, connection=None):
-		return Table(f"{self.names.schema}.{self.names.table}", self.getconnection(connection))
+		return Table(f"{self.names.schema}.{self.names.table}", connection or self.connection)
 
 	def ____________references(self, connection=None):
 		yield self.table(connection)
@@ -1685,7 +1685,7 @@ class Constraint(CommentedSchemaObject):
 		raise NotImplementedError
 
 	def table(self, connection=None):
-		return Table(f"{self.names.schema}.{self.names.table}", connection)
+		return Table(f"{self.names.schema}.{self.names.table}", connection or self.connection)
 
 	def _________________references(self, connection=None):
 		yield self.table(connection)
@@ -1805,7 +1805,7 @@ class View(CommentedSchemaObject):
 			relkind = "v"
 
 		def view(self, connection=None):
-			return View(f"{self.names.schema}.{self.names.relation}", self.getconnection(connection))
+			return View(f"{self.names.schema}.{self.names.relation}", connection or self.connection)
 
 		def ________________references(self, connection=None):
 			yield self.view(connection)
@@ -1878,7 +1878,7 @@ class MaterializedView(View):
 			relkind = "m"
 
 		def view(self, connection=None):
-			return MaterializedView(f"{self.names.schema}.{self.names.relation}", self.getconnection(connection))
+			return MaterializedView(f"{self.names.schema}.{self.names.relation}", connection or self.connection)
 
 	def columns(self, connection=None):
 		connection = self.getconnection(connection)
