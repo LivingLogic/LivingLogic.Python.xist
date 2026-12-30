@@ -1818,7 +1818,7 @@ class MaterializedView(View):
 
 	def _identify(self, cursor):
 		query = _relquery(
-			t"'pg_class'::relclass::int",
+			t"'pg_class'::regclass::int",
 			t"r.oid",
 			relkind="m",
 			nsp=self.names.schema,
