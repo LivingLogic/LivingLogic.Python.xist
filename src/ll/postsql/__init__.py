@@ -1459,7 +1459,7 @@ class Index(CommentedSchemaObject):
 		sql = "drop index"
 		if missing_ok:
 			sql += " if exists"
-		sql = f" {self.name}"
+		sql += f" {self.name}"
 		if cascade:
 			sql += " cascade"
 		sql += ";"
