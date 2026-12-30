@@ -56,6 +56,64 @@ def db_data(request):
 	return Data(dbname)
 
 
+def test_quote():
+	assert postsql.quote("foo_bar1") == "foo_bar1"
+	assert postsql.quote("_foo") == "_foo"
+	assert postsql.quote("Foo") == '"Foo"'
+	assert postsql.quote("foo.bar") == '"foo.bar"'
+	assert postsql.quote("foo bar") == '"foo bar"'
+	assert postsql.quote("foo$bar") == '"foo$bar"'
+	assert postsql.quote("1foo") == '"1foo"'
+	assert postsql.quote('foo"bar') == '"foo""bar"'
+	assert postsql.quote("select") == '"select"'
+	assert postsql.quote("comment") == "comment"
+
+
+def test_joinname():
+	assert postsql.joinname(["foo"]) == "foo"
+	assert postsql.joinname(["foo", "bar"]) == "foo.bar"
+	assert postsql.joinname(["Foo.Bar", "order", "baz"]) == '"Foo.Bar"."order".baz'
+
+
+def test_splitname():
+	assert postsql.splitname("foo") == ["foo"]
+	assert postsql.splitname("foo.bar") == ["foo", "bar"]
+	assert postsql.splitname("Foo.BAR") == ["foo", "bar"]
+	assert postsql.splitname('"Foo.Bar"."order".baz') == ["Foo.Bar", "order", "baz"]
+	assert postsql.splitname('foo."bar""baz"') == ["foo", 'bar"baz']
+	assert postsql.splitname("foo$bar._baz1") == ["foo$bar", "_baz1"]
+	# Only ASCII letters are converted to lowercase
+	assert postsql.splitname("ÄB") == ["Äb"]
+
+
+@pytest.mark.parametrize("name", ["", "foo.", ".foo", "foo..bar", 'foo."bar', '"foo"bar', "foo bar", "1foo", '""'])
+def test_splitname_malformed(name):
+	with pytest.raises(ValueError):
+		postsql.splitname(name)
+
+
+def test_object_names():
+	table = postsql.Table('"Foo.Bar".Baz')
+	assert table.names == ("Foo.Bar", "baz")
+	assert table.names.schema == "Foo.Bar"
+	assert table.names.table == "baz"
+	assert table.name == '"Foo.Bar".baz'
+	assert table == postsql.Table.fromnames(("Foo.Bar", "baz"))
+	assert hash(table) == hash(postsql.Table.fromnames(("Foo.Bar", "baz")))
+	assert table != postsql.Table('"Foo.Bar"."Baz"')
+	assert table != postsql.View('"Foo.Bar".baz')
+	assert postsql.Table(table.name) == table
+
+
+@pytest.mark.db
+def test_keywords():
+	# If this fails, ``postsql._keywords`` must be updated for the Postgres version of the test database
+	db = postsql.connect(dbname)
+	c = db.cursor()
+	c.execute("select word from pg_get_keywords() where catcode != 'U'")
+	assert {r.word for r in c} == postsql._keywords
+
+
 @pytest.mark.db
 def test_connect():
 	db = postsql.connect(dbname)

@@ -31,7 +31,7 @@
 __ https://www.postgresql.org/
 """
 
-import datetime, collections, errno
+import re, datetime, collections, errno
 from collections import abc
 from string import templatelib
 
@@ -208,6 +208,94 @@ class _SQL:
 	def order_by(self, *orderbys):
 		self.orderbys.extend(orderbys)
 		return self
+
+
+_identifier_unquoted = re.compile("[a-z_][a-z0-9_]*")
+
+_identifier_part = re.compile("""
+	"(?P<quoted>(?:[^"]|"")+)"
+	|
+	(?P<unquoted>[^\\W\\d][\\w$]*)
+""", re.VERBOSE)
+
+_identifier_fold = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+# The key words of Postgres 18 that must be quoted to be usable as an identifier
+# (i.e. all that are not "unreserved"), from
+# ``select word from pg_get_keywords() where catcode != 'U' order by word``
+_keywords = frozenset("""
+	all analyse analyze and any array as asc asymmetric authorization between
+	bigint binary bit boolean both case cast char character check coalesce
+	collate collation column concurrently constraint create cross
+	current_catalog current_date current_role current_schema current_time
+	current_timestamp current_user dec decimal default deferrable desc distinct
+	do else end except exists extract false fetch float for foreign freeze from
+	full grant greatest group grouping having ilike in initially inner inout int
+	integer intersect interval into is isnull join json json_array json_arrayagg
+	json_exists json_object json_objectagg json_query json_scalar json_serialize
+	json_table json_value lateral leading least left like limit localtime
+	localtimestamp merge_action national natural nchar none normalize not
+	notnull null nullif numeric offset on only or order out outer overlaps
+	overlay placing position precision primary real references returning right
+	row select session_user setof similar smallint some substring symmetric
+	system_user table tablesample then time timestamp to trailing treat trim
+	true union unique user using values varchar variadic verbose when where
+	window with xmlattributes xmlconcat xmlelement xmlexists xmlforest
+	xmlnamespaces xmlparse xmlpi xmlroot xmlserialize xmltable
+""".split())
+
+
+def quote(identifier):
+	"""
+	Return ``identifier`` in SQL syntax.
+
+	``identifier`` will be put into double quotes if Postgres wouldn't
+	recognize it as the same identifier without them, e.g. ``foo_bar`` will be
+	returned unchanged, but ``Foo.Bar`` will be returned as ``"Foo.Bar"`` and
+	the key word ``select`` as ``"select"``. This is the same rule that the
+	Postgres function ``quote_ident()`` uses.
+	"""
+	if _identifier_unquoted.fullmatch(identifier) and identifier not in _keywords:
+		return identifier
+	identifier = identifier.replace('"', '""')
+	return f'"{identifier}"'
+
+
+def joinname(names):
+	"""
+	Return the qualified name in SQL syntax for the name parts ``names``.
+
+	For example ``joinname(("foo", "Bar"))`` returns ``foo."Bar"``.
+	"""
+	return ".".join(quote(name) for name in names)
+
+
+def splitname(name):
+	"""
+	Split the qualified name ``name`` in SQL syntax into its parts.
+
+	This is the inverse operation of :func:`joinname`. As in SQL, parts that
+	are not quoted will be converted to lowercase, e.g. ``splitname('Foo."Bar"')``
+	returns ``["foo", "Bar"]``.
+	"""
+	names = []
+	pos = 0
+	while True:
+		match = _identifier_part.match(name, pos)
+		if match is None:
+			raise ValueError(f"malformed name {name!r}")
+		quoted = match.group("quoted")
+		if quoted is not None:
+			names.append(quoted.replace('""', '"'))
+		else:
+			# Postgres only folds ASCII letters
+			names.append(match.group("unquoted").translate(_identifier_fold))
+		pos = match.end()
+		if pos == len(name):
+			return names
+		if name[pos] != ".":
+			raise ValueError(f"malformed name {name!r}")
+		pos += 1
 
 
 def _where_nsp_internal(sql, internal):
@@ -441,32 +529,32 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield Schema(r.nspname, self)
+			yield Schema.fromnames((r.nspname,), self)
 
 	def domains(self, cursor=None, schema=None, name=None, internal=False):
 		query = _domainquery(
-			t"n.nspname || '.' || t.typname as name",
+			t"n.nspname", t"t.typname",
 			nsp=schema,
 			domain=name,
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield Domain(r.name, self)
+			yield Domain.fromnames((r.nspname, r.typname), self)
 
 	def tables(self, cursor=None, schema=None, name=None, internal=False):
 		query = _relquery(
-			t"n.nspname || '.' || r.relname as name",
+			t"n.nspname", t"r.relname",
 			relkind="r",
 			nsp=schema,
 			rel=name,
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield Table(r.name, self)
+			yield Table.fromnames((r.nspname, r.relname), self)
 
 	def table_columns(self, cursor=None, schema=None, tablename=None, columnname=None, internal=False):
 		query = _attquery(
-			t"n.nspname || '.' || c.relname || '.' || a.attname as name",
+			t"n.nspname", t"c.relname", t"a.attname",
 			relkind="r",
 			nsp=schema,
 			rel=tablename,
@@ -474,33 +562,33 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield Table.Column(r.name, self)
+			yield Table.Column.fromnames((r.nspname, r.relname, r.attname), self)
 
 	def indexes(self, cursor=None, schema=None, tablename=None, indexname=None, internal=False):
 		query = _indquery(
-			t"n.nspname || '.' || c.relname as name",
+			t"n.nspname", t"c.relname",
 			nsp=schema,
 			rel=tablename,
 			ind=indexname,
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield Index(r.name, self)
+			yield Index.fromnames((r.nspname, r.relname), self)
 
 	def triggers(self, cursor=None, schema=None, tablename=None, triggername=None, internal=False):
 		query = _tgquery(
-			t"n.nspname || '.' || c.relname || '.' || t.tgname as name",
+			t"n.nspname", t"c.relname", t"t.tgname",
 			nsp=schema,
 			rel=tablename,
 			tg=triggername,
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield Trigger(r.name, self)
+			yield Trigger.fromnames((r.nspname, r.relname, r.tgname), self)
 
 	def pks(self, cursor=None, schema=None, tablename=None, conname=None, internal=False):
 		query = _conquery(
-			t"n.nspname || '.' || r.relname || '.' || c.conname as name",
+			t"n.nspname", t"r.relname", t"c.conname",
 			contype="p",
 			nsp=schema,
 			rel=tablename,
@@ -508,11 +596,11 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield PrimaryKey(r.name, self)
+			yield PrimaryKey.fromnames((r.nspname, r.relname, r.conname), self)
 
 	def fks(self, cursor=None, schema=None, tablename=None, conname=None, internal=False):
 		query = _conquery(
-			t"n.nspname || '.' || r.relname || '.' || c.conname as name",
+			t"n.nspname", t"r.relname", t"c.conname",
 			contype="f",
 			nsp=schema,
 			rel=tablename,
@@ -520,11 +608,11 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield ForeignKey(r.name, self)
+			yield ForeignKey.fromnames((r.nspname, r.relname, r.conname), self)
 
 	def unique_constraints(self, cursor=None, schema=None, tablename=None, conname=None, internal=False):
 		query = _conquery(
-			t"n.nspname || '.' || r.relname || '.' || c.conname as name",
+			t"n.nspname", t"r.relname", t"c.conname",
 			contype="u",
 			nsp=schema,
 			rel=tablename,
@@ -532,11 +620,11 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield UniqueConstraint(r.name, self)
+			yield UniqueConstraint.fromnames((r.nspname, r.relname, r.conname), self)
 
 	def check_constraints(self, cursor=None, schema=None, tablename=None, conname=None, internal=False):
 		query = _conquery(
-			t"n.nspname || '.' || r.relname || '.' || c.conname as name",
+			t"n.nspname", t"r.relname", t"c.conname",
 			contype="c",
 			nsp=schema,
 			rel=tablename,
@@ -544,12 +632,12 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield CheckConstraint(r.name, self)
+			yield CheckConstraint.fromnames((r.nspname, r.relname, r.conname), self)
 
 	def constraints(self, cursor=None, schema=None, tablename=None, conname=None, internal=False):
 		query = _conquery(
 			t"c.contype",
-			t"n.nspname || '.' || r.relname || '.' || c.conname as name",
+			t"n.nspname", t"r.relname", t"c.conname",
 			contype=list(Constraint.types),
 			nsp=schema,
 			rel=tablename,
@@ -558,22 +646,22 @@ class Connection(psycopg.Connection):
 		)
 		for r in query.execute(cursor or self.cursor()):
 			type = Constraint.types[r.contype]
-			yield type(r.name, self)
+			yield type.fromnames((r.nspname, r.relname, r.conname), self)
 
 	def views(self, cursor=None, schema=None, name=None, internal=False):
 		query = _relquery(
-			t"n.nspname || '.' || r.relname as name",
+			t"n.nspname", t"r.relname",
 			relkind="v",
 			nsp=schema,
 			rel=name,
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield View(r.name, self)
+			yield View.fromnames((r.nspname, r.relname), self)
 
 	def view_columns(self, cursor=None, schema=None, viewname=None, columnname=None, internal=False):
 		query = _attquery(
-			t"n.nspname || '.' || c.relname || '.' || a.attname as name",
+			t"n.nspname", t"c.relname", t"a.attname",
 			relkind="v",
 			nsp=schema,
 			rel=viewname,
@@ -581,22 +669,22 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield View.Column(r.name, self)
+			yield View.Column.fromnames((r.nspname, r.relname, r.attname), self)
 
 	def mviews(self, cursor=None, schema=None, name=None, internal=False):
 		query = _relquery(
-			t"n.nspname || '.' || r.relname as name",
+			t"n.nspname", t"r.relname",
 			relkind="m",
 			nsp=schema,
 			rel=name,
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield MaterializedView(r.name, self)
+			yield MaterializedView.fromnames((r.nspname, r.relname), self)
 
 	def mview_columns(self, cursor=None, schema=None, viewname=None, columnname=None, internal=False):
 		query = _attquery(
-			t"n.nspname || '.' || c.relname || '.' || a.attname as name",
+			t"n.nspname", t"c.relname", t"a.attname",
 			relkind="m",
 			nsp=schema,
 			rel=viewname,
@@ -604,22 +692,22 @@ class Connection(psycopg.Connection):
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield MaterializedView.Column(r.name, self)
+			yield MaterializedView.Column.fromnames((r.nspname, r.relname, r.attname), self)
 
 	def sequences(self, cursor=None, schema=None, name=None, internal=False):
 		query = _relquery(
-			t"n.nspname || '.' || r.relname as name",
+			t"n.nspname", t"r.relname",
 			relkind="S",
 			nsp=schema,
 			rel=name,
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield Sequence(r.name, self)
+			yield Sequence.fromnames((r.nspname, r.relname), self)
 
 	def callables(self, cursor=None, schema=None, name=None, internal=False):
 		query = _proquery(
-			t"p.prokind", t"n.nspname || '.' || p.proname as name",
+			t"p.prokind", t"n.nspname", t"p.proname",
 			prokind=["f", "p"],
 			nsp=schema,
 			pro=name,
@@ -627,29 +715,29 @@ class Connection(psycopg.Connection):
 		)
 		for r in query.execute(cursor or self.cursor()):
 			type = CallableObject.types[r.prokind]
-			yield type(r.name, self)
+			yield type.fromnames((r.nspname, r.proname), self)
 
 	def procedures(self, cursor=None, schema=None, name=None, internal=False):
 		query = _proquery(
-			t"n.nspname || '.' || p.proname as name",
+			t"n.nspname", t"p.proname",
 			prokind="p",
 			nsp=schema,
 			pro=name,
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield Procedure(r.name, self)
+			yield Procedure.fromnames((r.nspname, r.proname), self)
 
 	def functions(self, cursor=None, schema=None, name=None, internal=False):
 		query = _proquery(
-			t"n.nspname || '.' || p.proname as name",
+			t"n.nspname", t"p.proname",
 			prokind="f",
 			nsp=schema,
 			pro=name,
 			internal=internal,
 		)
 		for r in query.execute(cursor or self.cursor()):
-			yield Function(r.name, self)
+			yield Function.fromnames((r.nspname, r.proname), self)
 
 	def objects(self):
 		done = set()
@@ -659,30 +747,31 @@ class Connection(psycopg.Connection):
 
 	def object_from_identity(self, type, name, args, typtype, contype):
 		if type == "schema":
-			return Schema(".".join(name), self)
+			return Schema.fromnames(name, self)
 		elif type == "table":
-			return Table(".".join(name), self)
+			return Table.fromnames(name, self)
 		elif type == "table constraint" and contype in Constraint.types:
 			type = Constraint.types[contype]
-			return type(".".join(name), self)
+			return type.fromnames(name, self)
 		elif type == "table column":
-			return Table.Column(".".join(name), self)
+			return Table.Column.fromnames(name, self)
 		elif type == "view":
-			return View(".".join(name), self)
+			return View.fromnames(name, self)
 		elif type == "view column":
-			return View.Column(".".join(name), self)
+			return View.Column.fromnames(name, self)
 		elif type == "materialized view":
-			return MaterializedView(".".join(name), self)
+			return MaterializedView.fromnames(name, self)
 		elif type == "materialized view column":
-			return MaterializedView.Column(".".join(name), self)
+			return MaterializedView.Column.fromnames(name, self)
 		elif type == "trigger":
-			return Trigger(".".join(name), self)
+			return Trigger.fromnames(name, self)
 		elif type == "index":
-			return Index(".".join(name), self)
+			return Index.fromnames(name, self)
 		elif type == "sequence":
-			return Sequence(".".join(name), self)
+			return Sequence.fromnames(name, self)
 		elif type == "type" and typtype == "d":
-			return Domain(".".join(name), self)
+			# For types Postgres returns the complete name as one item in SQL syntax
+			return Domain(name[0], self)
 		else:
 			print(type, name, args)
 			raise SQLTypeUnknownError(type)
@@ -809,10 +898,46 @@ def connect(conninfo, **kwargs):
 ###
 
 class Object:
+	"""
+	Base class of all objects in a Postgres database.
+
+	An object is identified by its class and :attr:`names`, a named tuple
+	containing the parts of its qualified name exactly as they are stored in
+	the database (e.g. ``("my_schema", "Order")``). :attr:`name` is this name
+	in SQL syntax, i.e. with the parts that need it quoted (see :func:`quote`),
+	e.g. ``my_schema."Order"``.
+	"""
+
 	def __init__(self, name, connection=None):
-		self.name = name
-		self.names = self.__class__.names._make(name.split("."))
+		"""
+		Create an object from its qualified name ``name`` in SQL syntax.
+
+		``name`` will be split via :func:`splitname`, so
+		``Table('my_schema."Order"')`` references the table ``Order``, and
+		``Table("my_schema.Order")`` references the table ``order``.
+		"""
+		self.names = self.__class__.names._make(splitname(name))
 		self.connection = connection
+
+	@classmethod
+	def fromnames(cls, names, connection=None):
+		"""
+		Create an object from the parts of its name.
+
+		``names`` must contain the parts as they are stored in the database,
+		i.e. they will be neither split nor converted to lowercase.
+		"""
+		self = cls.__new__(cls)
+		self.names = cls.names._make(names)
+		self.connection = connection
+		return self
+
+	@property
+	def name(self):
+		"""
+		The qualified name of the object in SQL syntax.
+		"""
+		return joinname(self.names)
 
 	def __repr__(self):
 		if self.connection is None:
@@ -821,13 +946,13 @@ class Object:
 			return f"<{self.__class__.__module__}.{self.__class__.__qualname__} {self.name} dsn={self.connection.dsn!r} at {id(self):#x}>"
 
 	def __eq__(self, other):
-		return self.__class__ is other.__class__ and self.name == other.name
+		return self.__class__ is other.__class__ and self.names == other.names
 
 	def __ne__(self, other):
 		return not self.__eq__(other)
 
 	def __hash__(self):
-		return hash(self.__class__.__module__) ^ hash(self.__class__.__qualname__) ^ hash(self.name)
+		return hash(self.__class__.__module__) ^ hash(self.__class__.__qualname__) ^ hash(self.names)
 
 	def getconnection(self, connection):
 		if connection is None:
@@ -992,7 +1117,7 @@ class CommentObject(Object):
 		return sql
 
 	def object(self, connection=None):
-		return self.Object(self.name, connection or self.connection)
+		return self.Object.fromnames(self.names, connection or self.connection)
 
 	def references(self, connection=None):
 		yield self.object(connection)
@@ -1000,7 +1125,7 @@ class CommentObject(Object):
 
 class CommentedObject(Object):
 	def comment(self, connection=None):
-		return self.Comment(self.name, connection or self.connection)
+		return self.Comment.fromnames(self.names, connection or self.connection)
 
 	def address(self, connection=None):
 		cursor = self.getcursor(connection)
@@ -1025,7 +1150,7 @@ class CommentedObject(Object):
 
 	def referencedby(self, connection=None):
 		connection = self.getconnection(connection)
-		yield self.Comment(self.name, connection)
+		yield self.Comment.fromnames(self.names, connection)
 		yield from super().referencedby(connection)
 
 
@@ -1101,7 +1226,7 @@ class Schema(CommentedObject):
 		return self.getconnection(connection).functions(schema=self.names.schema)
 
 	def createsql(self, connection=None, exists_ok=False):
-		if self.name != "public":
+		if self.names.schema != "public":
 			sql = "create schema"
 			if exists_ok:
 				sql += " if not exists"
@@ -1111,7 +1236,7 @@ class Schema(CommentedObject):
 			return None
 
 	def dropsql(self, connection=None, missing_ok=False, cascade=False):
-		if self.name != "public":
+		if self.names.schema != "public":
 			sql = "drop schema"
 			if missing_ok:
 				sql += " if exists"
@@ -1138,7 +1263,7 @@ Schema.Comment.Object = Schema
 
 class CommentedSchemaObject(CommentedObject):
 	def schema(self, connection=None):
-		return Schema(self.names.schema, connection or self.connection)
+		return Schema.fromnames((self.names.schema,), connection or self.connection)
 
 	def ______references(self, connection=None):
 		yield self.schema(connection)
@@ -1296,27 +1421,27 @@ class Table(CommentedSchemaObject):
 			relkind = "r"
 
 		def table(self, connection=None):
-			return Table(f"{self.names.schema}.{self.names.relation}", connection or self.connection)
+			return Table.fromnames((self.names.schema, self.names.relation), connection or self.connection)
 
 		def ____________references(self, connection=None):
 			yield self.table(connection)
 
 		def addsql(self, connection=None, exists_ok=False):
 			r = self._info(connection)
-			sql = f"alter table {self.names.schema}.{self.names.relation} add column"
+			sql = f"alter table {joinname((self.names.schema, self.names.relation))} add column"
 			if exists_ok:
 				sql += " if not exists"
-			sql += f" {self.names.column} {r.column_type}"
+			sql += f" {quote(self.names.column)} {r.column_type}"
 			if r.attnotnull:
 				sql += " not null"
 			sql += ";"
 			return sql
 
 		def dropsql(self, connection=None, missing_ok=False, cascade=False):
-			sql = f"alter table {self.names.schema}.{self.names.relation} drop column"
+			sql = f"alter table {joinname((self.names.schema, self.names.relation))} drop column"
 			if missing_ok:
 				sql += " if exists"
-			sql += f" {self.names.column}"
+			sql += f" {quote(self.names.column)}"
 			if cascade:
 				sql += " cascade"
 			sql += ";"
@@ -1360,7 +1485,7 @@ class Table(CommentedSchemaObject):
 		if r is None:
 			return None
 		else:
-			return PrimaryKey(f"{self.name}.{r.conname}", cursor.connection)
+			return PrimaryKey.fromnames((*self.names, r.conname), cursor.connection)
 
 	def fks(self, connection=None):
 		connection = self.getconnection(connection)
@@ -1413,7 +1538,7 @@ class Table(CommentedSchemaObject):
 			column_term = "" if last else ","
 			notnull = " not null" if column.attnotnull else ""
 			default = f" default {column.default_value}" if column.default_value is not None else ""
-			sql += f"\t{column.attname} {column.column_type}{default}{notnull}{column_term}\n"
+			sql += f"\t{quote(column.attname)} {column.column_type}{default}{notnull}{column_term}\n"
 		sql += f");"
 		return sql
 
@@ -1530,7 +1655,7 @@ class Trigger(CommentedSchemaObject):
 		Address = collections.namedtuple("TriggerCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 
 		def _sql(self, record, comment):
-			return self._makesql(f"trigger {self.names.trigger} on {self.names.schema}.{self.names.table}", comment)
+			return self._makesql(f"trigger {quote(self.names.trigger)} on {joinname((self.names.schema, self.names.table))}", comment)
 
 		def _query(self, cursor):
 			query = _tgquery(
@@ -1578,14 +1703,14 @@ class Trigger(CommentedSchemaObject):
 		sql = "drop trigger"
 		if missing_ok:
 			sql += " if exists"
-		sql += f" {self.names.trigger} on {self.names.schema}.{self.names.table}"
+		sql += f" {quote(self.names.trigger)} on {joinname((self.names.schema, self.names.table))}"
 		if cascade:
 			sql += " cascade"
 		sql += ";"
 		return sql
 
 	def table(self, connection=None):
-		return Table(f"{self.names.schema}.{self.names.table}", connection or self.connection)
+		return Table.fromnames((self.names.schema, self.names.table), connection or self.connection)
 
 	def ____________references(self, connection=None):
 		yield self.table(connection)
@@ -1630,7 +1755,7 @@ class Constraint(CommentedSchemaObject):
 			""")
 
 		def _sql(self, record, comment):
-			return self._makesql(f"constraint {self.names.constraint} on {self.names.schema}.{self.names.table}", comment)
+			return self._makesql(f"constraint {quote(self.names.constraint)} on {joinname((self.names.schema, self.names.table))}", comment)
 
 	def _address(self, cursor):
 		query = _conquery(
@@ -1663,13 +1788,13 @@ class Constraint(CommentedSchemaObject):
 		r = cursor.fetchone()
 		if r is None:
 			raise SQLObjectNotFoundError(self)
-		return f"alter table {self.names.schema}.{self.names.table} add constraint {self.names.constraint} {r.constraint_def};"
+		return f"alter table {joinname((self.names.schema, self.names.table))} add constraint {quote(self.names.constraint)} {r.constraint_def};"
 
 	def dropsql(self, connection=None, missing_ok=False):
-		sql = f"alter table {self.names.schema}.{self.names.table} drop constraint"
+		sql = f"alter table {joinname((self.names.schema, self.names.table))} drop constraint"
 		if missing_ok:
 			sql += " if exists"
-		sql += f" {self.names.constraint};"
+		sql += f" {quote(self.names.constraint)};"
 		return sql
 
 	def enablesql(self, connection=None):
@@ -1685,7 +1810,7 @@ class Constraint(CommentedSchemaObject):
 		raise NotImplementedError
 
 	def table(self, connection=None):
-		return Table(f"{self.names.schema}.{self.names.table}", connection or self.connection)
+		return Table.fromnames((self.names.schema, self.names.table), connection or self.connection)
 
 	def _________________references(self, connection=None):
 		yield self.table(connection)
@@ -1805,7 +1930,7 @@ class View(CommentedSchemaObject):
 			relkind = "v"
 
 		def view(self, connection=None):
-			return View(f"{self.names.schema}.{self.names.relation}", connection or self.connection)
+			return View.fromnames((self.names.schema, self.names.relation), connection or self.connection)
 
 		def ________________references(self, connection=None):
 			yield self.view(connection)
@@ -1878,7 +2003,7 @@ class MaterializedView(View):
 			relkind = "m"
 
 		def view(self, connection=None):
-			return MaterializedView(f"{self.names.schema}.{self.names.relation}", connection or self.connection)
+			return MaterializedView.fromnames((self.names.schema, self.names.relation), connection or self.connection)
 
 	def columns(self, connection=None):
 		connection = self.getconnection(connection)
@@ -2033,17 +2158,17 @@ class CallableObject(CommentedSchemaObject):
 		if r is None:
 			raise SQLObjectNotFoundError(self)
 
-		sql = f"create or replace {self.type} {self.names.schema}.{self.names.callable}({r.args_def})\n"
+		sql = f"create or replace {self.type} {self.name}({r.args_def})\n"
 		if len(sql) > 80 or r.args_def:
 			args = split_comma(r.args_def)
-			sql = f"create or replace {self.type} {self.names.schema}.{self.names.callable}(\n"
+			sql = f"create or replace {self.type} {self.name}(\n"
 			for (last, arg) in misc.islast(args):
 				comma = "" if last else ","
 				sql += f"\t{arg}{comma}\n"
 			sql += ")\n"
 		if r.return_def is not None:
 			sql += f"{r.return_def}\n"
-		sql += f"language {r.lanname}\n"
+		sql += f"language {quote(r.lanname)}\n"
 		if r.provolatile == "i":
 			sql += f"immutable\n"
 		elif r.provolatile == "s":
