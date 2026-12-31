@@ -1747,7 +1747,10 @@ class Index(CommentedSchemaObject):
 			.where(t"c.relname = {self.names.index}")
 			.where(t"not i.indisprimary")
 		)
-		sql = query.execute(cursor).fetchone().index_def
+		r = query.execute(cursor).fetchone()
+		if r is None:
+			raise SQLObjectNotFoundError(self)
+		sql = r.index_def
 		(prefix, sql) = sql.split(None, 1)
 		if prefix.lower() != "create":
 			raise ValueError(f"Can't parse index {self.name}")
@@ -2195,11 +2198,9 @@ class Sequence(CommentedSchemaObject):
 	def _address(self, cursor):
 		query = (_SQL()
 			.select(t"'pg_class'::regclass::int")
-			.select(t"t.oid")
+			.select(t"c.oid")
 			.from_(t"pg_catalog.pg_namespace n")
 			.join(t"pg_catalog.pg_class c on n.oid = c.relnamespace")
-			.join(t"pg_catalog.pg_sequence s on c.oid = s.seqrelid")
-			.join(t"pg_catalog.pg_type t on c.oid = s.seqrelid and s.seqtypid = t.oid")
 			.where(t"c.relkind = 'S'")
 			.where(t"n.nspname = {self.names.schema}")
 			.where(t"c.relname = {self.names.sequence}")
