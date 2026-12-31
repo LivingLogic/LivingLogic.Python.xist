@@ -109,6 +109,56 @@ def test_object_names():
 	assert postsql.Table(table.name) == table
 
 
+def test_callable_names():
+	# Argument types unspecified
+	function = postsql.Function('"Foo.Bar".Baz')
+	assert function.names == ("Foo.Bar", "baz", None)
+	assert function.names.argtypes is None
+	assert function.name == '"Foo.Bar".baz'
+	assert function == postsql.Function(("Foo.Bar", "baz"))
+	assert function == postsql.Function(("Foo.Bar", "baz", None))
+
+	# No arguments
+	function = postsql.Function('"Foo.Bar".Baz()')
+	assert function.names == ("Foo.Bar", "baz", ())
+	assert function.name == '"Foo.Bar".baz()'
+	assert function == postsql.Function(("Foo.Bar", "baz", ()))
+	assert function == postsql.Function(("Foo.Bar", "baz", []))
+	assert function == postsql.Function('"Foo.Bar".baz( )')
+	assert function != postsql.Function('"Foo.Bar".baz')
+
+	# With arguments
+	function = postsql.Function('"Foo.Bar".Baz(INTEGER,  character   varying , "Foo.Bar"."Id"[], numeric(10, 2), "a,(b" )')
+	assert function.names.argtypes == ("integer", "character varying", '"Foo.Bar"."Id"[]', "numeric(10, 2)", '"a,(b"')
+	assert function.name == '"Foo.Bar".baz(integer, character varying, "Foo.Bar"."Id"[], numeric(10, 2), "a,(b")'
+	assert function == postsql.Function(("Foo.Bar", "baz", ["integer", "character varying", '"Foo.Bar"."Id"[]', "numeric(10, 2)", '"a,(b"']))
+	assert hash(function) == hash(postsql.Function(function.name))
+	assert postsql.Function(function.name) == function
+	assert function != postsql.Function('"Foo.Bar".baz(integer)')
+	assert function != postsql.Procedure(function.name)
+
+	# The types are not normalized
+	assert postsql.Function("foo.bar(int4)") != postsql.Function("foo.bar(integer)")
+
+	# The comment has the same name
+	comment = function.comment()
+	assert comment.names == function.names
+	assert comment.name == function.name
+	assert comment.object() == function
+	assert postsql.Procedure.Comment("foo.bar(integer)").names == ("foo", "bar", ("integer",))
+
+	with pytest.raises(TypeError):
+		postsql.Function(("foo", "bar", "integer"))
+	with pytest.raises(TypeError):
+		postsql.Function(("foo", "bar", (), "baz"))
+
+
+@pytest.mark.parametrize("name", ["foo.bar(", "foo.bar)", "foo.bar(integer", "foo.bar(integer))", "foo.bar((integer)", "foo.bar(integer,)", "foo.bar(,integer)", "foo.bar(integer,,text)", 'foo.bar("integer)', "foo.bar(integer)x", "(integer)", "foo.(integer)"])
+def test_callable_names_malformed(name):
+	with pytest.raises(ValueError):
+		postsql.Function(name)
+
+
 @pytest.mark.db
 def test_keywords():
 	# If this fails, ``postsql._keywords`` must be updated for the Postgres version of the test database

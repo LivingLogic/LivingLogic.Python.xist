@@ -65,6 +65,12 @@ class SQLObjectNotFoundError(IOError):
 		self.obj = obj
 
 
+class SQLObjectAmbiguousError(LookupError):
+	def __init__(self, obj):
+		super().__init__(f"{obj.type} name {obj.name} is not unique")
+		self.obj = obj
+
+
 class SQLTypeUnknownError(TypeError):
 	def __init__(self, type):
 		super().__init__(f"Database type {type!r} unknown")
@@ -297,6 +303,86 @@ def splitname(name):
 		if name[pos] != ".":
 			raise ValueError(f"malformed name {name!r}")
 		pos += 1
+
+
+def _splitargtypes(name, args):
+	"""
+	Split the argument list ``args`` of a routine into the type names.
+
+	``name`` is the complete name of the routine (for error messages). For the
+	format of the result see :class:`CallableObject`.
+	"""
+	argtypes = []
+	argtype = []
+	quoted = False
+	parens = 0
+	for c in args:
+		if quoted:
+			argtype.append(c)
+			if c == '"':
+				quoted = False
+		elif c == '"':
+			argtype.append(c)
+			quoted = True
+		elif c == "," and not parens:
+			argtypes.append("".join(argtype).strip())
+			argtype = []
+		elif c.isspace():
+			if argtype and argtype[-1] != " ":
+				argtype.append(" ")
+		else:
+			if c == "(":
+				parens += 1
+			elif c == ")":
+				parens -= 1
+			# Postgres only folds ASCII letters
+			argtype.append(c.translate(_identifier_fold))
+	if quoted or parens:
+		raise ValueError(f"malformed name {name!r}")
+	argtype = "".join(argtype).strip()
+	if argtypes or argtype:
+		argtypes.append(argtype)
+	if not all(argtypes):
+		raise ValueError(f"malformed name {name!r}")
+	return tuple(argtypes)
+
+
+def _splitcallablename(name):
+	"""
+	Split the name ``name`` of a routine in SQL syntax into its parts.
+
+	For the format of ``name`` and the result see :class:`CallableObject`.
+	"""
+	quoted = False
+	for (pos, c) in enumerate(name):
+		if c == '"':
+			quoted = not quoted
+		elif c == "(" and not quoted:
+			if not name.endswith(")"):
+				raise ValueError(f"malformed name {name!r}")
+			return [*splitname(name[:pos].rstrip()), _splitargtypes(name, name[pos+1:-1])]
+	return splitname(name)
+
+
+# The types of the input arguments of the routine ``p`` (from ``pg_proc``) as
+# an array of type names (for the format see :class:`CallableObject`)
+_proargtypes = t"""
+	array(
+		select
+			case
+				when atn.nspname != 'pg_catalog' and pg_catalog.pg_type_is_visible(at.oid) then quote_ident(atn.nspname) || '.'
+				else ''
+			end || pg_catalog.format_type(at.oid, null)
+		from
+			unnest(p.proargtypes::oid[]) with ordinality as ao(oid, pos)
+		join
+			pg_catalog.pg_type at on at.oid = ao.oid
+		join
+			pg_catalog.pg_namespace atn on atn.oid = at.typnamespace
+		order by
+			ao.pos
+	)
+"""
 
 
 def _where_nsp_internal(sql, internal):
@@ -708,37 +794,40 @@ class Connection(psycopg.Connection):
 
 	def callables(self, cursor=None, schema=None, name=None, internal=False):
 		query = _proquery(
-			t"p.prokind", t"n.nspname", t"p.proname",
+			t"p.prokind", t"n.nspname", t"p.proname", t"{_proargtypes:q} as argtypes",
 			prokind=["f", "p"],
 			nsp=schema,
 			pro=name,
 			internal=internal,
 		)
+		query.order_by(t"argtypes")
 		for r in query.execute(cursor or self.cursor()):
 			type = CallableObject.types[r.prokind]
-			yield type((r.nspname, r.proname), self)
+			yield type((r.nspname, r.proname, r.argtypes), self)
 
 	def procedures(self, cursor=None, schema=None, name=None, internal=False):
 		query = _proquery(
-			t"n.nspname", t"p.proname",
+			t"n.nspname", t"p.proname", t"{_proargtypes:q} as argtypes",
 			prokind="p",
 			nsp=schema,
 			pro=name,
 			internal=internal,
 		)
+		query.order_by(t"argtypes")
 		for r in query.execute(cursor or self.cursor()):
-			yield Procedure((r.nspname, r.proname), self)
+			yield Procedure((r.nspname, r.proname, r.argtypes), self)
 
 	def functions(self, cursor=None, schema=None, name=None, internal=False):
 		query = _proquery(
-			t"n.nspname", t"p.proname",
+			t"n.nspname", t"p.proname", t"{_proargtypes:q} as argtypes",
 			prokind="f",
 			nsp=schema,
 			pro=name,
 			internal=internal,
 		)
+		query.order_by(t"argtypes")
 		for r in query.execute(cursor or self.cursor()):
-			yield Function((r.nspname, r.proname), self)
+			yield Function((r.nspname, r.proname, r.argtypes), self)
 
 	def objects(self):
 		done = set()
@@ -746,36 +835,35 @@ class Connection(psycopg.Connection):
 			yield schema
 			yield from schema.referencedbyall()
 
-	def object_from_identity(self, type, name, args, typtype, contype):
-		if type == "schema":
-			return Schema(name, self)
-		elif type == "table":
-			return Table(name, self)
-		elif type == "table constraint" and contype in Constraint.types:
-			type = Constraint.types[contype]
-			return type(name, self)
-		elif type == "table column":
-			return Table.Column(name, self)
-		elif type == "view":
-			return View(name, self)
-		elif type == "view column":
-			return View.Column(name, self)
-		elif type == "materialized view":
-			return MaterializedView(name, self)
-		elif type == "materialized view column":
-			return MaterializedView.Column(name, self)
-		elif type == "trigger":
-			return Trigger(name, self)
-		elif type == "index":
-			return Index(name, self)
-		elif type == "sequence":
-			return Sequence(name, self)
-		elif type == "type" and typtype == "d":
-			# For types Postgres returns the complete name as one item in SQL syntax
-			return Domain(name[0], self)
+	def object_from_identity(self, type, names, argtypes, typtype, contype):
+		"""
+		Return the object for an object identity.
+
+		``type`` and ``names`` are the type and the name parts of the object as
+		returned by the Postgres function ``pg_identify_object_as_address()``.
+		For routines ``argtypes`` must be the types of the arguments (see
+		:class:`CallableObject`), for types ``typtype`` must be the kind of type
+		(``pg_type.typtype``) and for constraints ``contype`` must be the kind
+		of constraint (``pg_constraint.contype``). For other objects those
+		arguments must be :const:`None`.
+
+		If there's no class for this type of object a
+		:exc:`SQLTypeUnknownError` is raised.
+		"""
+		if type == "table constraint":
+			class_ = Constraint.types.get(contype)
+		elif type == "type":
+			if typtype == "d":
+				# For types Postgres returns the complete name as one item in SQL syntax
+				return Domain(names[0], self)
+			class_ = None
 		else:
-			print(type, name, args)
+			class_ = _identitytypes.get(type)
+		if class_ is None:
 			raise SQLTypeUnknownError(type)
+		if argtypes is not None:
+			names = (*names, argtypes)
+		return class_(names, self)
 
 	def object_named(self, name):
 		raise NotImplementedError
@@ -958,7 +1046,7 @@ class Object:
 		"""
 		if isinstance(name, str):
 			name = splitname(name)
-		self.names = self.__class__.names._make(name)
+		self.names = self.__class__.names(*name)
 		self.connection = connection
 
 	@property
@@ -1008,11 +1096,17 @@ class Object:
 		contypes = list(Constraint.types)
 		cursor.execute(t"""
 			select distinct
-				(pg_identify_object_as_address(d.refclassid, d.refobjid, d.refobjsubid)).*,
+				i.type,
+				i.object_names,
+				case when p.oid is not null then {_proargtypes:q} end as argtypes,
 				t.typtype,
 				c.contype
 			from
 				pg_catalog.pg_depend d
+			cross join lateral
+				pg_catalog.pg_identify_object_as_address(d.refclassid, d.refobjid, d.refobjsubid) i
+			left outer join
+				pg_catalog.pg_proc p on d.refclassid = 'pg_proc'::regclass and p.oid = d.refobjid and d.refobjsubid = 0
 			left outer join
 				pg_catalog.pg_type t on d.refclassid = 'pg_type'::regclass and t.oid = d.refobjid and d.refobjsubid = 0
 			left outer join
@@ -1027,7 +1121,8 @@ class Object:
 				d.deptype = any('{{n,a}}') and
 				(t.typtype is null or t.typtype = 'd') and
 				(c.contype is null or c.contype = any({contypes})) and
-				(r.relkind is null or r.relkind != 't')
+				(r.relkind is null or r.relkind != 't') and
+				(p.prokind is null or p.prokind = any('{{f,p}}'))
 		""")
 		for r in cursor:
 			try:
@@ -1063,11 +1158,17 @@ class Object:
 		contypes = list(Constraint.types)
 		cursor.execute(t"""
 			select distinct
-				(pg_identify_object_as_address(d.classid, d.objid, d.objsubid)).*,
+				i.type,
+				i.object_names,
+				case when p.oid is not null then {_proargtypes:q} end as argtypes,
 				t.typtype,
 				c.contype
 			from
 				pg_catalog.pg_depend d
+			cross join lateral
+				pg_catalog.pg_identify_object_as_address(d.classid, d.objid, d.objsubid) i
+			left outer join
+				pg_catalog.pg_proc p on d.classid = 'pg_proc'::regclass and p.oid = d.objid and d.objsubid = 0
 			left outer join
 				pg_catalog.pg_type t on d.classid = 'pg_type'::regclass and t.oid = d.objid and d.objsubid = 0
 			left outer join
@@ -1082,7 +1183,8 @@ class Object:
 				d.deptype = any('{{n,a}}') and
 				(t.typtype is null or t.typtype = 'd') and
 				(c.contype is null or c.contype = any({contypes})) and
-				(r.relkind is null or r.relkind != 't')
+				(r.relkind is null or r.relkind != 't') and
+				(p.prokind is null or p.prokind = any('{{f,p}}'))
 		""")
 		for r in cursor:
 			try:
@@ -1101,6 +1203,21 @@ class Object:
 
 
 class CommentObject(Object):
+	"""
+	Base class of all comments.
+
+	A comment has the same name as the object it belongs to (see
+	:meth:`object`), so the handling of names is delegated to the class of
+	this object.
+	"""
+
+	def __init__(self, name, connection=None):
+		super().__init__(self.Object(name).names, connection)
+
+	@property
+	def name(self):
+		return self.object().name
+
 	def address(self, connection=None):
 		cursor = self.getcursor(connection)
 		self.object()._address(cursor)
@@ -2142,15 +2259,98 @@ Sequence.Comment.Object = Sequence
 
 
 class CallableObject(CommentedSchemaObject):
+	"""
+	Base class of :class:`Procedure` and :class:`Function`.
+
+	As Postgres supports overloading, a routine is not identified by its
+	schema and name alone, but also by the types of its input arguments (i.e.
+	the arguments with the mode ``in``, ``inout`` or ``variadic``). So
+	:attr:`names` has a third part ``argtypes``, which is a tuple of type names
+	in SQL syntax::
+
+		postsql.Function(("my_schema", "f", ("integer", "text")))
+
+	In :attr:`name` these types are appended as an argument list
+	(``my_schema.f(integer, text)``) and the name can be passed to the
+	constructor in this form too.
+
+	``argtypes`` can also be :const:`None` (or missing), which means that the
+	argument types are unspecified (the :attr:`name` of this object is
+	``my_schema.f``). Such an object references the only routine with this
+	name. If there's more than one, methods that access the database will raise
+	an :exc:`SQLObjectAmbiguousError` (this is what Postgres itself does for
+	e.g. ``drop function my_schema.f``). Note that this is different from an
+	empty tuple (``my_schema.f()``), which references the routine without
+	arguments.
+
+	For objects returned by the methods of a :class:`Connection` (or by other
+	objects) ``argtypes`` always contains the types the way Postgres spells
+	them (e.g. ``integer`` or ``character varying``), and types that are not
+	builtin are always qualified with their schema
+	(e.g. ``my_schema."Id"``). When an object is created from a name, the types
+	are used as given (in a string only whitespace is normalized and unquoted
+	letters are converted to lowercase). This means that ``Function("s.f(int4)")``
+	and ``Function("s.f(integer)")`` are different objects, although both
+	reference the same function in the database. :meth:`resolve` returns the
+	object with the types as Postgres spells them.
+	"""
+
 	class Comment(CommentObject):
 		def _query(self, cursor):
-			query = _proquery(
-				t"obj_description(p.oid, 'pg_proc') as comment",
-				prokind=self.prokind,
-				nsp=self.names.schema,
-				pro=self.names.callable,
-			)
-			query.execute(cursor)
+			self.object()._query(cursor, t"obj_description(p.oid, 'pg_proc') as comment")
+
+	def __init__(self, name, connection=None):
+		if isinstance(name, str):
+			name = _splitcallablename(name)
+		super().__init__(name, connection)
+		argtypes = self.names.argtypes
+		if argtypes is not None:
+			if isinstance(argtypes, str):
+				raise TypeError(f"argument types must be a tuple of type names, not {argtypes!r}")
+			self.names = self.names._replace(argtypes=tuple(argtypes))
+
+	@property
+	def name(self):
+		name = joinname((self.names.schema, self.names.callable))
+		if self.names.argtypes is not None:
+			name += f"({', '.join(self.names.argtypes)})"
+		return name
+
+	def _query(self, cursor, *fields, lan=False):
+		"""
+		Execute a query that returns ``fields`` for the routine ``self``.
+
+		If the argument types of ``self`` are unspecified and there are several
+		routines with this name, an :exc:`SQLObjectAmbiguousError` is raised.
+		"""
+		query = _proquery(
+			*fields,
+			prokind=self.prokind,
+			nsp=self.names.schema,
+			pro=self.names.callable,
+			lan=lan,
+		)
+		if self.names.argtypes is not None:
+			query.where(t"p.oid = pg_catalog.to_regprocedure({self.name})")
+		query.execute(cursor)
+		if cursor.rowcount > 1:
+			raise SQLObjectAmbiguousError(self)
+		return cursor
+
+	def resolve(self, connection=None):
+		"""
+		Return ``self`` with the argument types as Postgres spells them.
+
+		For example ``Function("s.f(int4)").resolve()`` returns
+		``Function("s.f(integer)")``. If the argument types of ``self`` are
+		unspecified, the result has the argument types of the routine that
+		``self`` references.
+		"""
+		connection = self.getconnection(connection)
+		r = self._query(connection.cursor(), t"{_proargtypes:q} as argtypes").fetchone()
+		if r is None:
+			raise SQLObjectNotFoundError(self)
+		return self.__class__((self.names.schema, self.names.callable, r.argtypes), connection)
 
 	def arguments(self, connection=None):
 		raise NotImplementedError
@@ -2159,18 +2359,12 @@ class CallableObject(CommentedSchemaObject):
 		raise NotImplementedError
 
 	def _address(self, cursor):
-		query = _proquery(
-			t"'pg_proc'::regclass::int",
-			t"p.oid",
-			prokind=self.prokind,
-			nsp=self.names.schema,
-			pro=self.names.callable,
-		)
-		query.execute(cursor)
+		self._query(cursor, t"'pg_proc'::regclass::int", t"p.oid")
 
 	def createsql(self, connection=None):
 		cursor = self.getcursor(connection)
-		query = _proquery(
+		r = self._query(
+			cursor,
 			t"p.prokind",
 			t"p.proname",
 			t"l.lanname",
@@ -2178,19 +2372,16 @@ class CallableObject(CommentedSchemaObject):
 			t"p.prosrc",
 			t"pg_catalog.pg_get_function_arguments(p.oid) as args_def",
 			t"pg_catalog.pg_get_function_result(p.oid) as return_def",
-			prokind=self.prokind,
-			nsp=self.names.schema,
-			pro=self.names.callable,
 			lan=True,
-		)
-		r = query.execute(cursor).fetchone()
+		).fetchone()
 		if r is None:
 			raise SQLObjectNotFoundError(self)
 
-		sql = f"create or replace {self.type} {self.name}({r.args_def})\n"
+		name = joinname((self.names.schema, self.names.callable))
+		sql = f"create or replace {self.type} {name}({r.args_def})\n"
 		if len(sql) > 80 or r.args_def:
 			args = split_comma(r.args_def)
-			sql = f"create or replace {self.type} {self.name}(\n"
+			sql = f"create or replace {self.type} {name}(\n"
 			for (last, arg) in misc.islast(args):
 				comma = "" if last else ","
 				sql += f"\t{arg}{comma}\n"
@@ -2211,13 +2402,13 @@ class CallableObject(CommentedSchemaObject):
 
 class Procedure(CallableObject):
 	type = "procedure"
-	names = collections.namedtuple("ProcedureNames", ["schema", "callable"])
+	names = collections.namedtuple("ProcedureNames", ["schema", "callable", "argtypes"], defaults=[None])
 	Address = collections.namedtuple("ProcedureAddress", ["classid", "objid", "objsubid"], defaults=[0])
 	prokind = "p"
 
 	class Comment(CallableObject.Comment):
 		type = "procedure comment"
-		names = collections.namedtuple("ProcedureCommentNames", ["schema", "callable"])
+		names = collections.namedtuple("ProcedureCommentNames", ["schema", "callable", "argtypes"], defaults=[None])
 		Address = collections.namedtuple("ProcedureCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 		prokind = "p"
 
@@ -2226,13 +2417,13 @@ Procedure.Comment.Object = Procedure
 
 class Function(CallableObject):
 	type = "function"
-	names = collections.namedtuple("FunctionNames", ["schema", "callable"])
+	names = collections.namedtuple("FunctionNames", ["schema", "callable", "argtypes"], defaults=[None])
 	Address = collections.namedtuple("FunctionAddress", ["classid", "objid", "objsubid"], defaults=[0])
 	prokind = "f"
 
 	class Comment(CallableObject.Comment):
 		type = "function comment"
-		names = collections.namedtuple("FunctionCommentNames", ["schema", "callable"])
+		names = collections.namedtuple("FunctionCommentNames", ["schema", "callable", "argtypes"], defaults=[None])
 		Address = collections.namedtuple("FunctionCommentAddress", ["classid", "objid", "objsubid"], defaults=[0])
 		prokind = "f"
 
@@ -2243,3 +2434,21 @@ CallableObject.types = dict(
 	f=Function,
 	p=Procedure,
 )
+
+
+# Maps the object types returned by ``pg_identify_object_as_address()`` to our
+# classes (constraints and types are handled by ``object_from_identity()``)
+_identitytypes = {
+	"schema": Schema,
+	"table": Table,
+	"table column": Table.Column,
+	"view": View,
+	"view column": View.Column,
+	"materialized view": MaterializedView,
+	"materialized view column": MaterializedView.Column,
+	"trigger": Trigger,
+	"index": Index,
+	"sequence": Sequence,
+	"function": Function,
+	"procedure": Procedure,
+}
